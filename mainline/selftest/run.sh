@@ -93,20 +93,25 @@ L="settings width 80"; EXP='"width":{"set":80,'; chk "$U/cgi-bin/settings"
 L="width 40"; EXP='"ok":true'; chk -X POST --data-binary "token=$T&confirm=yes&action=width&to=40" "$A"
 docker exec u2ac-selftest-web test ! -e /run/persist/u2ac-wifi-80 && ok "web: width 40 clears its flag" || bad "web: width 40 flag left"
 L="width refused"; EXP='"code":"input"'; chk -X POST --data-binary "token=$T&confirm=yes&action=width&to=160" "$A"
+# MITM needs the four keys: refused without them, settings says they are missing; then stand-in keys
+L="option mitm refused without keys"; EXP='keys are not installed'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=mitm&value=on" "$A"
+L="settings mitm keys missing"; EXP='"mitm_keys":false'; chk "$U/cgi-bin/settings"
+docker exec u2ac-selftest-web sh -c 'for k in hu_cert hu_key md_cert md_key; do echo "test $k" > /etc/aa-proxy-rs/$k.pem; done'
 # the other options: each key flips its flag (or config.toml line), settings reports it, unknown ones are refused
-for kv in guard:off flightlog:off led:off btbaud:slow btpatch:0092 usbchunk:512 sleep:off fastflash:off; do
+for kv in guard:off flightlog:off led:off btbaud:slow btpatch:0092 usbchunk:512 sleep:off fastflash:off mitm:on dpi:130; do
   L="option ${kv%%:*} ${kv#*:}"; EXP='"ok":true'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=${kv%%:*}&value=${kv#*:}" "$A"
 done
-docker exec u2ac-selftest-web sh -c 'cd /run/persist && test -e u2ac-hfp-guard-off && test -e u2ac-flightlog-off && test -e u2ac-led-off && test -e u2ac-bt-slowbaud && test -e u2ac-bt-0092 && test -e u2ac-sleep-off && test -e u2ac-qspi-normal && test "$(cat u2ac-ffs-chunk)" = 512' \
+docker exec u2ac-selftest-web sh -c 'cd /run/persist && test -e u2ac-hfp-guard-off && test -e u2ac-flightlog-off && test -e u2ac-led-off && test -e u2ac-bt-slowbaud && test -e u2ac-bt-0092 && test -e u2ac-sleep-off && test -e u2ac-qspi-normal && test "$(cat u2ac-ffs-chunk)" = 512 && test -e u2ac-mitm && test "$(cat u2ac-dpi)" = 130' \
   && ok "web: options set their flags and the chunk size" || bad "web: option flags"
-L="settings options"; EXP='"opts":{"guard":"off","flightlog":"off","led":"off","btbaud":"slow","btpatch":"0092","usbchunk":512,"sleep":"off","fastflash":"off"}'; chk "$U/cgi-bin/settings"
-for kv in guard:on flightlog:on led:on btbaud:fast btpatch:stock usbchunk:16384 sleep:on fastflash:on; do
+L="settings options"; EXP='"opts":{"guard":"off","flightlog":"off","led":"off","btbaud":"slow","btpatch":"0092","usbchunk":512,"sleep":"off","fastflash":"off","mitm":"on","dpi":130},"mitm_keys":true'; chk "$U/cgi-bin/settings"
+for kv in guard:on flightlog:on led:on btbaud:fast btpatch:stock usbchunk:16384 sleep:on fastflash:on mitm:off dpi:0; do
   L="option back ${kv%%:*}"; EXP='"ok":true'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=${kv%%:*}&value=${kv#*:}" "$A"
 done
-L="settings options default"; EXP='"opts":{"guard":"on","flightlog":"on","led":"on","btbaud":"fast","btpatch":"stock","usbchunk":16384,"sleep":"on","fastflash":"on"}'; chk "$U/cgi-bin/settings"
+L="settings options default"; EXP='"opts":{"guard":"on","flightlog":"on","led":"on","btbaud":"fast","btpatch":"stock","usbchunk":16384,"sleep":"on","fastflash":"on","mitm":"off","dpi":0}'; chk "$U/cgi-bin/settings"
 L="option voice refused (needs MITM)"; EXP='"code":"input"'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=voice&value=on" "$A"
 L="option unknown key refused"; EXP='"code":"input"'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=u2ac-dev&value=on" "$A"
 L="option bad value refused"; EXP='"code":"input"'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=usbchunk&value=999" "$A"
+L="option bad screen density refused"; EXP='"code":"input"'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=dpi&value=999" "$A"
 L="logs flight"; EXP='"src":"flight"'; chk "$U/cgi-bin/logs?n=20&src=flight"
 L="metrics (no token)"; EXP='u2ac_up 1'; chk "$U/cgi-bin/metrics"
 curl -s -D - -o /dev/null "$U/cgi-bin/metrics" | grep -qi '^content-type: text/plain; version=0.0.4' && ok "web: metrics content type" || bad "web: metrics content type"
@@ -163,6 +168,13 @@ for sc in car carncm computer dev; do
   if [ -z "$hg" ] || echo "$out" | grep -q "^aa-proxy-rs xfer=16384+ ${hg}start=90+ enable=30+ legacy=true+ "; then
     echo "$out" | grep -q "^hands-free guard: $hs" && ok "hands-free guard: $sc ($hs)" || bad "hands-free guard status: $sc"
   else bad "relay config (guard, USB): $sc"; echo "$out" | grep '^aa-proxy-rs '; fi
+  # MITM: on only with the switch AND the keys (carncm: switch on, no keys -> passthrough, said in the log)
+  case $sc in
+    car) echo "$out" | grep -q '^aa-proxy-rs .* mitm=false+ dpi=0+ ' && ok "relay MITM: $sc (off)" || bad "relay MITM: $sc" ;;
+    carncm) echo "$out" | grep -q '^aa-proxy-rs .* mitm=false+ dpi=0+ ' \
+        && echo "$out" | grep -q 'MITM switched on, but the keys are not in /etc/aa-proxy-rs: passthrough' \
+        && ok "relay MITM: $sc (switch on, no keys: passthrough)" || bad "relay MITM: $sc (no keys)" ;;
+  esac
   # every module after its dependencies (busybox modprobe got this wrong on the unit), the BD address set
   # (btmgmt answered), the status light in this mode's colour
   if echo "$out" | awk '/^insmod .*\/bluetooth\.ko/ { b = NR } /^insmod .*\/hci_uart\.ko bcm_force_early_baud=1/ { h = NR }
@@ -241,6 +253,9 @@ echo "$out" | grep -q -- '--- home log: sent 1 log(s) up to seq 7 to 127.0.0.1:1
 echo "$out" | grep -q '^aa-proxy-rs xfer=4096+ guard=true+ start=90+ enable=30+ legacy=true+ ' \
   && ok "relay config: an old saved config.toml gets the new settings once, the switch's chunk size" \
   || { bad "relay config of an old saved config.toml"; echo "$out" | grep '^aa-proxy-rs '; }
+echo "$out" | grep -q '^aa-proxy-rs .* mitm=true+ dpi=130+ ' && echo "$out" | grep -q 'MITM on (screen density 130' \
+  && ok "relay MITM: keys in the saved config dir + switch on -> mitm, screen density 130" \
+  || { bad "relay MITM with keys"; echo "$out" | grep '^aa-proxy-rs \|MITM'; }
 
 # 5 the boot's USB probe hook (board_usb_probe) with a stand-in probe: return code (1 = no NCM from rcS), the
 # verdict, how long rcS waits, the late-host path, the probe's MTP-stage identity

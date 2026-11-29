@@ -18,7 +18,7 @@ rm -f aa-proxy-rs.log stderr.log fakephone.log dmesg.txt sample.log done
 AS='127.0.0.1:5299'; [ "${PHONE:-0}" = 1 ] && AS=
 sed -e "s|^  aa_server_tcp_addr = .*|  aa_server_tcp_addr = \"$AS\"|" \
     -e 's|^  logfile = .*|  logfile = "/run/aatest/aa-proxy-rs.log"|' \
-    -e 's|^  debug = .*|  debug = true|' /run/aa-etc/config.toml > config.toml
+    -e 's|^  debug = .*|  debug = true|' -e 's|^  mitm = .*|  mitm = false|' /run/aa-etc/config.toml > config.toml
 for kv in $TOML; do
     k=${kv%%=*}; sed -i "/^[[:space:]]*$k[[:space:]]*=/d" config.toml; echo "  $k = ${kv#*=}" >> config.toml
 done

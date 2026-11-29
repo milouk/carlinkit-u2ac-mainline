@@ -47,6 +47,7 @@ Wi-Fi/Bluetooth names, paired phones and startup mode.
 - `u2ac-ffs-chunk` (contents 512..16384): USB transfer size toward the car. 16384 default. A head unit that
   drops/re-powers USB in a loop (VAG reports, aa-proxy-rs #131/#144): `echo 512 > /run/persist/u2ac-ffs-chunk`.
   u2ac-aa's aa_conf writes it into aa-proxy-rs's `usb_gadget_write_transfer_bytes` at every relay start.
+- `u2ac-mitm` / `u2ac-dpi` (120..150): MITM mode and the screen density, see "MITM mode" below (needs the keys).
 - `audio_max_unacked` (the "voice commands drop words" tweak) only acts with `mitm = true`. Our build runs aa-proxy-rs
   in passthrough (no head-unit certificates), so it is a no-op here and is not offered in the web UI.
   Confirm `iw reg get` shows GR. Never let aa-proxy-rs generate hostapd.conf (its template has TKIP = 54 Mbps cap).
@@ -120,6 +121,23 @@ A phone that refuses the policy (older Android) is disconnected and left alone.
 - Bench 2026-11-27 (real Pixel, carsim): connected 2.7 s after the bootstrap, policy accepted, `+BSIR: 0`.
   After an AA session restart the phone resets the first 3 or 4 handshake attempts (it is still connected
   through the guard), and the reconnect takes the same 15 s as without the guard.
+
+## MITM mode and screen density (web Settings "Car screen (MITM)", flags u2ac-mitm, u2ac-dpi)
+aa-proxy-rs opens both TLS legs (it plays the car to the phone and the phone to the car), so it can rewrite the
+car's screen density (`dpi`) and, later, read the car's sensors (speed, GPS). It needs four keys that are not in
+the image (the rootfs patch is public): hu_cert/hu_key (shown to the phone) and md_cert/md_key (shown to the
+car), in /etc/aa-proxy-rs = /run/aa-etc, kept in /run/persist/aa-etc. They are in the PRIVATE repo only,
+mainline/keys/aa-proxy-rs/ (README.txt there: source, dates, install commands). md_cert expired 2022-08: other
+aa-proxy-rs users run it, the SYNC 3 is not confirmed yet.
+- aa_conf sets `mitm = true` only with the switch AND the four keys (switch on without keys: passthrough, logged).
+  `dpi` from u2ac-dpi: 0 (the car's own), 120, 130, 140, 150. It applies at the relay start (a reboot).
+- add_vendor_channel and sdr_ui_override_* are off (MITM only: a companion-app channel, a file in persist).
+- carsim forces `mitm = false` in its test config (fakephone and mockhu have no TLS); `--env toml:mitm=true`
+  overrides it. A MITM desk test needs Google's Desktop Head Unit (sdkmanager "extras;google;auto") on the Mac
+  as the car over USB, and the real phone.
+- Cost: every byte both ways is decrypted and encrypted again on the one A7 core (no usable AES engine); the
+  drive records' cpu field shows it. A failed TLS setup loses that session (aa-proxy-rs then stays in
+  passthrough until it restarts).
 
 ## Flight recorder (car runs survive the ignition)
 Car mode writes the logs (u2ac-aa, aa-proxy-rs, bluetoothd, hostapd, dmesg, TCP/USB state) gzip'd into the last

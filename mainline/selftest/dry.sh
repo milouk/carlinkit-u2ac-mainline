@@ -10,6 +10,8 @@ mkdir -p /run/persist /run/log /run/varlib /run/dropbear /fake
 [ "$SCEN" = dev ] && : > /run/persist/u2ac-dev
 # the hands-free guard's off switch (car: on by default, carncm: switched off)
 [ "$SCEN" = carncm ] && : > /run/persist/u2ac-hfp-guard-off
+# MITM: carncm has the switch on but no keys (stays passthrough), carhome has both (and screen density 130)
+[ "$SCEN" = carncm ] && : > /run/persist/u2ac-mitm
 # a phone paired on an earlier boot (persisted link key): state_restore must put it in known_devices
 mkdir -p /run/persist/bluetooth/38:BA:B0:AA:BB:CC/11:22:33:44:55:66
 printf '[General]\nName=Pixel\n\n[LinkKey]\nKey=00112233445566778899AABBCCDDEEFF\nType=4\n' \
@@ -65,7 +67,7 @@ mk /sbin/udhcpc 'echo "udhcpc $*" >> /run/stub.calls; while [ $# -gt 0 ]; do cas
 interface=wlan0 ip=192.168.77.20 mask=24 router=192.168.77.1 "$S" bound'
 # the stand-in relay reports the settings it would read from its config.toml (u2ac-aa's aa_conf writes them)
 mk /usr/bin/aa-proxy-rs 'c() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*/\1/p" /run/aa-etc/config.toml | tr "\n" "+"; }
-echo "aa-proxy-rs xfer=$(c usb_gadget_write_transfer_bytes) guard=$(c bt_hfp_guard) start=$(c usb_gadget_accessory_start_wait_secs) enable=$(c usb_gadget_enable_wait_secs) legacy=$(c legacy) cwd=$(pwd)" >> /run/stub.calls; sleep 600'
+echo "aa-proxy-rs xfer=$(c usb_gadget_write_transfer_bytes) guard=$(c bt_hfp_guard) start=$(c usb_gadget_accessory_start_wait_secs) enable=$(c usb_gadget_enable_wait_secs) legacy=$(c legacy) mitm=$(c mitm) dpi=$(c dpi) cwd=$(pwd)" >> /run/stub.calls; sleep 600'
 mkdir -p /run/aa-etc /run/data
 # flight recorder: a fake 'rootfs' MTD (plain file, mtd.sh's MTD_SYS/MTD_DEV) = squashfs header with
 # bytes_used 10326016 (the r3 image) + erased flash; FL_ERASE writes 0xff; the saver's clock runs 25x fast
@@ -98,6 +100,8 @@ while read -r l; do l=${l%"$cr"}; [ -z "$l" ] && break; case $l in [Cc]ontent-[L
     grep -vE '^[[:space:]]*(usb_gadget_(accessory_start_wait_secs|enable_wait_secs|write_transfer_bytes)|bt_hfp_guard)[[:space:]]*=' \
         /usr/share/u2ac/aa-proxy-rs.config.toml > /run/persist/aa-etc/config.toml
     echo 4096 > /run/persist/u2ac-ffs-chunk
+    for k in hu_cert hu_key md_cert md_key; do echo "test $k" > /run/persist/aa-etc/$k.pem; done
+    : > /run/persist/u2ac-mitm; echo 130 > /run/persist/u2ac-dpi
     { echo "=== metrics"; printf '# HELP u2ac_up up\n# TYPE u2ac_up gauge\nu2ac_up 1\n# TYPE u2ac_aa_event_seconds gauge\nu2ac_aa_event_seconds{event="proxying"} 23.3\n'
       echo "=== usb:configured"; } | gzip -c > /tmp/g
     l="U2AC-FLIGHTLOG 1 seq=7 up=86 why=session+60s bytes=$(wc -c < /tmp/g)"

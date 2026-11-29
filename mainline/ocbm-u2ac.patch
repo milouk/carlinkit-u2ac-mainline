@@ -203224,10 +203224,10 @@ index 0000000..8114b82
 \ No newline at end of file
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-aa b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-aa
 new file mode 100755
-index 0000000..fe01a76
+index 0000000..cd032f0
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-aa
-@@ -0,0 +1,1025 @@
+@@ -0,0 +1,1038 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# u2ac-aa start|stop|status|persist|aa-now|watch|home-now [all]|dev on|off|aa|flightlog [last|SEQ]  (Carlinkit U2AC, milouk 2026-11-26)
@@ -203603,18 +203603,31 @@ index 0000000..fe01a76
 +#    transfer errors, VAG, aa-proxy-rs #131/#144: `echo 512 > /run/persist/u2ac-ffs-chunk`), and bt_hfp_guard
 +#    (the hands-free guard: a silent second hands-free unit, so Android turns in-band ringing off for the car,
 +#    whose own ringtone drops the microphone of incoming calls otherwise), off with u2ac-hfp-guard-off.
++#  - MITM (aa-proxy-rs opens both TLS legs, for the screen density `dpi` and later the car's sensors): on with the
++#    switch u2ac-mitm AND the four keys in /etc/aa-proxy-rs (hu_/md_ cert+key .pem, installed by hand, kept in
++#    /run/persist/aa-etc, never in the image). dpi from u2ac-dpi (0 = the car's own, 120..150).
++aa_keys() { for _k in hu_cert hu_key md_cert md_key; do [ -s "/run/aa-etc/$_k.pem" ] || return 1; done; }
 +aa_conf() {
 +    _f=/run/aa-etc/config.toml
 +    [ -f "$_f" ] || return 0
 +    _c=; [ -s "$P/u2ac-ffs-chunk" ] && read -r _c < "$P/u2ac-ffs-chunk"
 +    case $_c in 512 | 1024 | 2048 | 4096 | 8192 | 16384) ;; *) _c=16384 ;; esac
 +    _g=true; [ -e "$P/u2ac-hfp-guard-off" ] && _g=false
++    _m=false
++    if [ -e "$P/u2ac-mitm" ]; then
++        if aa_keys; then _m=true; else say "MITM switched on, but the keys are not in /etc/aa-proxy-rs: passthrough"; fi
++    fi
++    _d=0; [ -s "$P/u2ac-dpi" ] && read -r _d < "$P/u2ac-dpi"
++    case $_d in 0 | 120 | 130 | 140 | 150) ;; *) _d=0 ;; esac
 +    for _kv in legacy=true usb_gadget_accessory_start_wait_secs=90 usb_gadget_enable_wait_secs=30 \
-+        usb_gadget_write_transfer_bytes=$_c bt_hfp_guard=$_g; do
++        usb_gadget_write_transfer_bytes=$_c bt_hfp_guard=$_g mitm=$_m dpi=$_d; do
 +        grep -qE "^[[:space:]]*${_kv%%=*}[[:space:]]*=" "$_f" || echo "  ${_kv%%=*} = ${_kv#*=}" >> "$_f"
 +    done
 +    sed -i -E -e "s/^([[:space:]]*usb_gadget_write_transfer_bytes[[:space:]]*=[[:space:]]*)[0-9]+/\1$_c/" \
-+        -e "s/^([[:space:]]*bt_hfp_guard[[:space:]]*=[[:space:]]*)(true|false)/\1$_g/" "$_f"
++        -e "s/^([[:space:]]*bt_hfp_guard[[:space:]]*=[[:space:]]*)(true|false)/\1$_g/" \
++        -e "s/^([[:space:]]*mitm[[:space:]]*=[[:space:]]*)(true|false)/\1$_m/" \
++        -e "s/^([[:space:]]*dpi[[:space:]]*=[[:space:]]*)[0-9]+/\1$_d/" "$_f"
++    [ $_m = false ] || say "MITM on (screen density $_d, 0 = the car's own)"
 +}
 +
 +# aa-proxy-rs supervised: restarted if it dies, protected from the OOM killer, slight CPU priority
@@ -205484,7 +205497,7 @@ index 0000000..e81b495
 +</busconfig>
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/aa-proxy-rs.config.toml b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/aa-proxy-rs.config.toml
 new file mode 100644
-index 0000000..4cb11a7
+index 0000000..9bdc7db
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/aa-proxy-rs.config.toml
 @@ -0,0 +1,184 @@
@@ -205558,7 +205571,7 @@ index 0000000..4cb11a7
 +  usb_stick = ""
 +  change_usb_order = false
 +  startup_delay = 0
-+  mitm = false
++  mitm = false   # U2AC: u2ac-aa sets it from the web UI's MITM switch at every start, true only with the 4 keys in /etc/aa-proxy-rs
 +  tls_backend = "rustls"
 +  media_dump_base_port = ""
 +  inject_displays_file = "/etc/aa-proxy-rs/inject-displays.toml"
@@ -205573,8 +205586,8 @@ index 0000000..4cb11a7
 +  odometer = false
 +  tire_pressure = false
 +  collect_location = false
-+  dpi = 0
-+  add_vendor_channel = true
++  dpi = 0   # U2AC: u2ac-aa sets it from the web UI's screen density (u2ac-dpi), acts only with mitm
++  add_vendor_channel = false   # U2AC: MITM only, a vendor channel for the companion app we do not use
 +  developer_mode = false
 +  remove_bluetooth = false
 +  bt_real_hu_passthrough_enabled = false
@@ -205585,8 +205598,8 @@ index 0000000..4cb11a7
 +  roundabout_angle_synthesis_enabled = false
 +  stop_on_disconnect = false
 +  hu_button_handler = ""
-+  sdr_ui_override_enabled = true
-+  sdr_ui_override_autocreate_profiles = true
++  sdr_ui_override_enabled = false   # U2AC: MITM only, its overrides file would land in the 64 KiB persist archive
++  sdr_ui_override_autocreate_profiles = false
 +  sdr_ui_override_file = "/etc/aa-proxy-rs/sdr-ui-overrides.toml"
 +  map_album_art_enabled = false
 +  map_album_art_source = "file"
@@ -206691,10 +206704,10 @@ index 0000000..b88e822
 +}' "$V"
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/action b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/action
 new file mode 100755
-index 0000000..4984259
+index 0000000..6190b04
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/action
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,249 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# POST /cgi-bin/action (application/x-www-form-urlencoded), fields:
@@ -206864,6 +206877,16 @@ index 0000000..4984259
 +        usbchunk:512 | usbchunk:1024 | usbchunk:2048 | usbchunk:4096 | usbchunk:8192)
 +            (umask 077; printf '%s\n' "$V" > "$P/u2ac-ffs-chunk") || fail "could not change the setting" persist
 +            M="USB transfers of $V bytes." ;;
++        # MITM needs the four keys (installed by hand, see the runbook): refused without them
++        mitm:on) for _k in hu_cert hu_key md_cert md_key; do
++                [ -s "$R/etc/aa-proxy-rs/$_k.pem" ] || fail "the MITM keys are not installed on this dongle" input
++            done
++            optflag u2ac-mitm set; M="MITM mode on." ;;
++        mitm:off) optflag u2ac-mitm clear; M="MITM mode off (passthrough)." ;;
++        dpi:0) optflag u2ac-dpi clear; M="The car's own screen density." ;;
++        dpi:120 | dpi:130 | dpi:140 | dpi:150)
++            (umask 077; printf '%s\n' "$V" > "$P/u2ac-dpi") || fail "could not change the setting" persist
++            M="Screen density $V (with MITM mode)." ;;
 +        *) fail "unknown option or value" input ;;
 +    esac
 +    run u2ac-aa persist || fail "set for this boot, but writing the persistent store failed" persist
@@ -206990,10 +207013,10 @@ index 0000000..51ed059
 +exec u2ac-metrics
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/settings b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/settings
 new file mode 100755
-index 0000000..10fd9d6
+index 0000000..4e86abe
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/settings
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,77 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# GET /cgi-bin/settings -> current Wi-Fi name and channel width, Bluetooth name, paired phones, mode, what a reboot would
@@ -207039,6 +207062,10 @@ index 0000000..10fd9d6
 +OP=stock; [ -e "$P/u2ac-bt-0092" ] && OP=0092
 +OU=16384; [ -s "$P/u2ac-ffs-chunk" ] && read -r OU < "$P/u2ac-ffs-chunk"
 +case $OU in 512 | 1024 | 2048 | 4096 | 8192 | 16384) ;; *) OU=16384 ;; esac
++OM=off; [ -e "$P/u2ac-mitm" ] && OM=on
++OD=0; [ -s "$P/u2ac-dpi" ] && read -r OD < "$P/u2ac-dpi"
++case $OD in 0 | 120 | 130 | 140 | 150) ;; *) OD=0 ;; esac
++MK=true; for _k in hu_cert hu_key md_cert md_key; do [ -s "$R/etc/aa-proxy-rs/$_k.pem" ] || MK=false; done
 +
 +# home upload (u2ac-home): the network name, the server and this boot's outcome; never the key
 +HSET=false HSSID= HURL= HLAST=
@@ -207046,8 +207073,8 @@ index 0000000..10fd9d6
 +[ -s "$R/run/u2ac-home/result" ] && HLAST=$(head -n 1 "$R/run/u2ac-home/result" | cut -d' ' -f4-)
 +
 +hdr
-+printf '{"ok":true,"opts":{"guard":"%s","flightlog":"%s","led":"%s","btbaud":"%s","btpatch":"%s","usbchunk":%s,"sleep":"%s","fastflash":"%s"},' \
-+    "$OG" "$OF" "$OL" "$OB" "$OP" "$OU" "$OS" "$OQ"
++printf '{"ok":true,"opts":{"guard":"%s","flightlog":"%s","led":"%s","btbaud":"%s","btpatch":"%s","usbchunk":%s,"sleep":"%s","fastflash":"%s","mitm":"%s","dpi":%s},"mitm_keys":%s,' \
++    "$OG" "$OF" "$OL" "$OB" "$OP" "$OU" "$OS" "$OQ" "$OM" "$OD" "$MK"
 +printf '"home":{"set":%s,"ssid":%s,"url":%s,"last":%s},' "$HSET" "$(jstr "$HSSID")" "$(jstr "$HURL")" "$(jstr "$HLAST")"
 +printf '"wifi":{"ssid":%s,"live_ssid":%s,"override":%s,"width":{"set":%s,"live":%s,"vht80":%s}},"bt":{"alias":%s},"mode":"%s","pending_reboot":%s,"recovery":%s,"aaproxy_web":%s,"paired":[' \
 +    "$(jstr "$SSID")" "$(jstr "$LIVE")" "$OVR" "$WSET" "${WLIVE:-null}" "$V80" "$(jstr "$ALIAS")" "$MODE" "$PENDING" "$REC" "$(jstr "$WEBSRV")"
@@ -207261,10 +207288,10 @@ index 0000000..4d93e02
 +fi
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/index.html b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/index.html
 new file mode 100644
-index 0000000..12460eb
+index 0000000..3e9f829
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/index.html
-@@ -0,0 +1,537 @@
+@@ -0,0 +1,558 @@
 +<!doctype html>
 +<html lang="en">
 +<head>
@@ -207442,6 +207469,18 @@ index 0000000..12460eb
 +    <label class="opt"><input type="checkbox" data-key="sleep" data-on="on" data-off="off" data-when="now"><b>Sleep when the car is off</b><span class="sub">If the car keeps the USB port powered after a drive, the dongle turns its radios off after 90 s and stops calling your phone. The car wakes it again.</span></label>
 +    <label class="opt"><input type="checkbox" data-key="led" data-on="on" data-off="off" data-when="now"><b>Status light</b><span class="sub">The coloured light. Off saves about 5 to 20 mA.</span></label>
 +  </div>
++
++  <h2>Car screen (MITM)</h2>
++  <div class="panel">
++    <label class="opt"><input type="checkbox" data-key="mitm" data-on="on" data-off="off" data-when="after a reboot"><b>MITM mode</b><span class="sub">aa-proxy-rs opens the encrypted Android Auto link on both sides, so it can change the screen density below. Uses a little more processor time. Needs the MITM keys on the dongle.<span id="mitm-note"></span></span></label>
++  </div>
++  <form class="panel" id="f-dpi">
++    <label class="opt"><input type="radio" name="d" value="0"><b>The car's own density (default)</b><span class="sub">What the car asks for.</span></label>
++    <label class="opt"><input type="radio" name="d" value="140"><b>140</b><span class="sub">A bit more on the screen.</span></label>
++    <label class="opt"><input type="radio" name="d" value="130"><b>130</b><span class="sub">More map and buttons, smaller text.</span></label>
++    <label class="opt"><input type="radio" name="d" value="120"><b>120</b><span class="sub">The most on the screen, the smallest text.</span></label>
++    <div class="btns"><button class="btn" type="submit">Set screen density</button></div>
++  </form>
 +
 +  <h2>Home upload</h2>
 +  <form class="panel" id="f-home" novalidate autocomplete="off">
@@ -207678,6 +207717,9 @@ index 0000000..12460eb
 +    const w = c.wifi.width || {}; $$("#f-width input").forEach(r => r.checked = r.value === String(w.set || 40));
 +    const o = c.opts || {}; $$("input[data-key]").forEach(i => i.checked = String(o[i.dataset.key]) === i.dataset.on);
 +    $$("#f-usb input").forEach(r => r.checked = r.value === String(o.usbchunk || 16384));
++    $$("#f-dpi input").forEach(r => r.checked = r.value === String(o.dpi || 0));
++    const mi = $("input[data-key=mitm]"); mi.disabled = !c.mitm_keys && !mi.checked;
++    $("#mitm-note").textContent = c.mitm_keys ? "" : " The keys are not installed on this dongle.";
 +    $("#w-now").textContent = (w.live ? "Running now: " + w.live + " MHz." : "") + (w.vht80 === false ? " This unit's Wi-Fi firmware does not offer 80 MHz, so it stays at 40." : "");
 +    const h = c.home || {}; $("#i-hssid").value = h.ssid || ""; $("#i-hurl").value = (h.url || "").replace(/^http:\/\//, ""); $("#i-hpsk").value = "";
 +    $("#h-now").textContent = h.set ? "On." + (h.last ? " This boot: " + h.last + "." : "") : "Off.";
@@ -207751,6 +207793,12 @@ index 0000000..12460eb
 +  e.preventDefault();
 +  const r = $("#f-usb input:checked"); if (!r) return;
 +  act({action: "opt", key: "usbchunk", value: r.value}, "Use USB transfers of " + r.value + " bytes?", "It applies after a reboot.", "Set size");
++};
++$("#f-dpi").onsubmit = e => {
++  e.preventDefault();
++  const r = $("#f-dpi input:checked"); if (!r) return;
++  act({action: "opt", key: "dpi", value: r.value}, r.value === "0" ? "Use the car's own screen density?" : "Use screen density " + r.value + "?",
++      "It applies after a reboot, and only with MITM mode on.", "Set density");
 +};
 +$("#f-mode").onsubmit = e => {
 +  e.preventDefault();
