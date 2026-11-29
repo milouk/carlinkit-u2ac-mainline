@@ -1,6 +1,7 @@
 #!/bin/sh
 # mainline/aa-build/build.sh [aa-proxy-rs git ref, default 882191c = upstream main with all our PRs (#150-#152)]
-#   -> mainline/aa-build/out/aa-proxy-rs (static armv7 musl). patches/*.patch, if any, go on top (none needed now).
+#   -> mainline/aa-build/out/aa-proxy-rs (static armv7 musl). patches/*.patch go on top: 0001 sets the USB waits
+#   before io_loop starts (upstream's first session used the default 8 s in direct TCP mode, carsim caught it).
 set -eu
 OPT=${OPT:-s}
 D=$(cd "$(dirname "$0")" && pwd); REF=${1:-882191cec17ba3e77a7d604d68374670c093c2c4}

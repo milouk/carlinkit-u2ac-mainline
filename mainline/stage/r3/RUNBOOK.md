@@ -142,6 +142,11 @@ config options: `usb_gadget_accessory_start_wait_secs` (our 90), `usb_gadget_ena
 switch wait derived from them (8 + 84 x 2 + 25 = 201 s), AOA/ep0 events logged at info, and car->dongle reads
 per max packet (a car without zero-length packets stalled 512/4096/8192-B frames). A relay that is not flashed
 yet runs with these on the old config: `--env toml:usb_gadget_accessory_start_wait_secs=90` etc.
+2026-11-29 carsim caught an upstream race in that rework: io_loop (its own runtime) computed the switch wait
+~10 ms before tokio_main stored the configured waits, so in direct TCP mode (fakephone: io_loop waits for the
+car first) the first session got 8 s and was torn down mid-consent. In the car the phone's TCP comes first, so
+it never showed there. aa-build patch 0001 stores the waits in main() before both runtimes start; carsim
+passes with it (consent 15 s, bulk 2.72 MB/s).
 
 ## Re-flash the rootfs later (from the r3 rootfs, dongle on the Mac)
 `flash-r3.sh to-recovery` (one recovery boot, writes a bootstate request), then `wait`, `check`,

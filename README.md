@@ -28,7 +28,7 @@ modified. The new kernel goes in through the vendor's own kernel-staging path.
 ## Features
 
 - **Wireless Android Auto** through [aa-proxy-rs](https://github.com/aa-proxy/aa-proxy-rs), built from its main
-  branch with no patches. Our fixes are all upstream now: time for cars that ask the driver before switching
+  branch with one small [patch](mainline/aa-build/patches). Our fixes are upstream now: time for cars that ask the driver before switching
   (e.g. Ford SYNC 3), head units that send no zero-length packets, 16 KiB USB writes for video, the hands-free
   guard, and the Bluetooth hand-off finishing in the background so the car gets USB about 2.5 s sooner. The
   dongle turns on the settings it needs.
