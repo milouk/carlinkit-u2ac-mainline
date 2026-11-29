@@ -200,7 +200,7 @@ for sc in car carncm computer dev; do
   echo "$out" | grep -q -- '--- reset: power bootfails=2$' && ok "reset cause and failed boot attempts: $sc" \
     || { bad "reset cause / boot attempts: $sc"; echo "$out" | grep -- '--- reset'; }
   if [ $carish = 1 ]; then
-    echo "$out" | grep -q -- '--- drive records: [2-9][0-9]* last=\[D1 up=[0-9]* t=x ls=[0-9]* ses=[0-9]* err=[0-9]* ring=[0-9]* rst=[0-9]* rep=[0-9]* tmax=x smin=-45 sta=1 ' \
+    echo "$out" | grep -q -- '--- drive records: [2-9][0-9]* last=\[D1 up=[0-9]* t=x ls=[0-9]* ses=[0-9]* err=[0-9]* ring=[0-9]* rst=[0-9]* rep=[0-9]* tmax=x bmin=300 sta=1 ' \
       && ok "drive records in the slot: $sc" || { bad "drive records: $sc"; echo "$out" | grep -- '--- drive'; }
   else
     echo "$out" | grep -q -- '--- drive records: 0 ' && ok "no drive records: $sc" || { bad "drive records in $sc"; echo "$out" | grep -- '--- drive'; }

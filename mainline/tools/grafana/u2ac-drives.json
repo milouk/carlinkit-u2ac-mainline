@@ -83,7 +83,7 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "max(u2ac_aa_event_seconds{event=\"proxying\"} and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_aa_event_seconds{event=\"proxying\"}))))",
+     "expr": "max((u2ac_aa_event_seconds{event=\"proxying\"}) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_aa_event_seconds{event=\"proxying\"})))))",
      "instant": true,
      "range": false
     }
@@ -167,7 +167,7 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "max(u2ac_aa_event_seconds{event=\"wifi_joined\"} and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_aa_event_seconds{event=\"wifi_joined\"}))))",
+     "expr": "max((u2ac_aa_event_seconds{event=\"wifi_joined\"}) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_aa_event_seconds{event=\"wifi_joined\"})))))",
      "instant": true,
      "range": false
     }
@@ -251,7 +251,7 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "max(u2ac_drive_seconds and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_drive_seconds))))",
+     "expr": "max((u2ac_drive_seconds) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_drive_seconds)))))",
      "instant": true,
      "range": false
     }
@@ -327,7 +327,7 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "max(u2ac_drive_drops and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_drive_drops))))",
+     "expr": "max((u2ac_drive_drops) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_drive_drops)))))",
      "instant": true,
      "range": false
     }
@@ -407,7 +407,7 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "max(u2ac_drive_temperature_max_celsius and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_drive_temperature_max_celsius))))",
+     "expr": "max((u2ac_drive_temperature_max_celsius) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_drive_temperature_max_celsius)))))",
      "instant": true,
      "range": false
     }
@@ -472,8 +472,8 @@
   },
   {
    "type": "stat",
-   "title": "Worst signal",
-   "description": "Weakest Wi-Fi signal from the phone during the drive (closer to 0 is better).",
+   "title": "Slowest link",
+   "description": "Slowest Wi-Fi link speed to the phone during the drive (sampled each minute). Android Auto needs about 10 to 20 Mbit/s.",
    "datasource": {
     "type": "prometheus",
     "uid": "${ds}"
@@ -491,14 +491,14 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "max(u2ac_drive_signal_min_dbm and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_drive_signal_min_dbm))))",
+     "expr": "max((u2ac_drive_link_min_bps) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_drive_link_min_bps)))))",
      "instant": true,
      "range": false
     }
    ],
    "fieldConfig": {
     "defaults": {
-     "unit": "dBm",
+     "unit": "bps",
      "decimals": 0,
      "noValue": "\u2013",
      "color": {
@@ -513,11 +513,11 @@
        },
        {
         "color": "#EAB839",
-        "value": -80
+        "value": 30000000.0
        },
        {
         "color": "green",
-        "value": -70
+        "value": 90000000.0
        }
       ]
      },
@@ -575,7 +575,7 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "(max(u2ac_drive_rx_bytes and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_drive_rx_bytes))))) + (max(u2ac_drive_tx_bytes and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_drive_tx_bytes)))))",
+     "expr": "(max((u2ac_drive_rx_bytes) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_drive_rx_bytes)))))) + (max((u2ac_drive_tx_bytes) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_drive_tx_bytes))))))",
      "instant": true,
      "range": false
     }
@@ -651,7 +651,7 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "max(u2ac_drive_start_timestamp_seconds and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_drive_start_timestamp_seconds)))) * 1000",
+     "expr": "max((u2ac_drive_start_timestamp_seconds) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_drive_start_timestamp_seconds))))) * 1000",
      "instant": true,
      "range": false
     }
@@ -959,7 +959,7 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "max(u2ac_drive_hotspot_devices and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_drive_hotspot_devices))))",
+     "expr": "max((u2ac_drive_hotspot_devices) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_drive_hotspot_devices)))))",
      "instant": true,
      "range": false
     }
@@ -1140,7 +1140,7 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "(max(u2ac_drive_radio_repairs and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_drive_radio_repairs))))) + (max(u2ac_drive_relay_restarts and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_drive_relay_restarts)))))",
+     "expr": "(max((u2ac_drive_radio_repairs) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_drive_radio_repairs)))))) + (max((u2ac_drive_relay_restarts) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_drive_relay_restarts))))))",
      "instant": true,
      "range": false
     }
@@ -1447,7 +1447,7 @@
      "instant": true,
      "range": false,
      "legendFormat": "Dongle calls the phone",
-     "expr": "max(u2ac_aa_event_seconds{event=\"bt_try\"} and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_aa_event_seconds{event=\"bt_try\"}))))"
+     "expr": "max((u2ac_aa_event_seconds{event=\"bt_try\"}) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_aa_event_seconds{event=\"bt_try\"})))))"
     },
     {
      "refId": "B",
@@ -1458,7 +1458,7 @@
      "instant": true,
      "range": false,
      "legendFormat": "Phone answers (Bluetooth)",
-     "expr": "max(u2ac_aa_event_seconds{event=\"bt_connected\"} and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_aa_event_seconds{event=\"bt_connected\"}))))"
+     "expr": "max((u2ac_aa_event_seconds{event=\"bt_connected\"}) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_aa_event_seconds{event=\"bt_connected\"})))))"
     },
     {
      "refId": "C",
@@ -1469,7 +1469,7 @@
      "instant": true,
      "range": false,
      "legendFormat": "Phone on the hotspot",
-     "expr": "max(u2ac_aa_event_seconds{event=\"wifi_joined\"} and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_aa_event_seconds{event=\"wifi_joined\"}))))"
+     "expr": "max((u2ac_aa_event_seconds{event=\"wifi_joined\"}) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_aa_event_seconds{event=\"wifi_joined\"})))))"
     },
     {
      "refId": "D",
@@ -1480,7 +1480,7 @@
      "instant": true,
      "range": false,
      "legendFormat": "Phone connects to the relay",
-     "expr": "max(u2ac_aa_event_seconds{event=\"phone_tcp\"} and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_aa_event_seconds{event=\"phone_tcp\"}))))"
+     "expr": "max((u2ac_aa_event_seconds{event=\"phone_tcp\"}) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_aa_event_seconds{event=\"phone_tcp\"})))))"
     },
     {
      "refId": "E",
@@ -1491,7 +1491,7 @@
      "instant": true,
      "range": false,
      "legendFormat": "Car asks for Android Auto",
-     "expr": "max(u2ac_aa_event_seconds{event=\"car_aoa_start\"} and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_aa_event_seconds{event=\"car_aoa_start\"}))))"
+     "expr": "max((u2ac_aa_event_seconds{event=\"car_aoa_start\"}) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_aa_event_seconds{event=\"car_aoa_start\"})))))"
     },
     {
      "refId": "F",
@@ -1502,7 +1502,7 @@
      "instant": true,
      "range": false,
      "legendFormat": "Android Auto on screen",
-     "expr": "max(u2ac_aa_event_seconds{event=\"proxying\"} and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_aa_event_seconds{event=\"proxying\"}))))"
+     "expr": "max((u2ac_aa_event_seconds{event=\"proxying\"}) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_aa_event_seconds{event=\"proxying\"})))))"
     }
    ],
    "fieldConfig": {
@@ -1661,7 +1661,7 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "(max by (log_seq) (max_over_time(u2ac_drive_signal_min_dbm[$__range]))) or on(log_seq) (max by (log_seq) (max_over_time(u2ac_flightlog_seq[$__range])) * NaN)",
+     "expr": "(max by (log_seq) (max_over_time(u2ac_drive_link_min_bps[$__range]))) or on(log_seq) (max by (log_seq) (max_over_time(u2ac_flightlog_seq[$__range])) * NaN)",
      "instant": true,
      "range": false,
      "format": "table"
@@ -1716,7 +1716,7 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "(max by (log_seq) (max_over_time(u2ac_home_upload_seconds[$__range]))) or on(log_seq) (max by (log_seq) (max_over_time(u2ac_flightlog_seq[$__range])) * NaN)",
+     "expr": "(max by (log_seq) ((max by (log_seq) (max_over_time(u2ac_home_upload_result{result=\"pushed\"}[$__range])) * 1) or (max by (log_seq) (max_over_time(u2ac_home_upload_result{result=\"absent\"}[$__range])) * 2) or (max by (log_seq) (max_over_time(u2ac_home_upload_result{result=\"failed\"}[$__range])) * 3) or (max by (log_seq) (max_over_time(u2ac_home_upload_result{result=\"none\"}[$__range])) * 4))) or on(log_seq) (max by (log_seq) (max_over_time(u2ac_flightlog_seq[$__range])) * NaN)",
      "instant": true,
      "range": false,
      "format": "table"
@@ -1754,7 +1754,7 @@
        "Value #E": "On hotspot",
        "Value #F": "Drops",
        "Value #G": "Peak temp",
-       "Value #H": "Worst signal",
+       "Value #H": "Slowest link",
        "Value #I": "Data",
        "Value #J": "Devices",
        "Value #K": "Repairs",
@@ -2051,12 +2051,12 @@
      {
       "matcher": {
        "id": "byName",
-       "options": "Worst signal"
+       "options": "Slowest link"
       },
       "properties": [
        {
         "id": "unit",
-        "value": "dBm"
+        "value": "bps"
        },
        {
         "id": "decimals",
@@ -2073,11 +2073,11 @@
           },
           {
            "color": "#EAB839",
-           "value": -80
+           "value": 30000000.0
           },
           {
            "color": "green",
-           "value": -70
+           "value": 90000000.0
           }
          ]
         }
@@ -2224,11 +2224,11 @@
       "properties": [
        {
         "id": "unit",
-        "value": "s"
+        "value": "none"
        },
        {
         "id": "decimals",
-        "value": 1
+        "value": 0
        }
       ]
      },
@@ -2345,6 +2345,61 @@
        {
         "id": "custom.width",
         "value": 70
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Upload"
+      },
+      "properties": [
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "special",
+          "options": {
+           "match": "null+nan",
+           "result": {
+            "text": "\u2013",
+            "color": "text",
+            "index": 99
+           }
+          }
+         },
+         {
+          "type": "value",
+          "options": {
+           "1": {
+            "text": "Sent",
+            "color": "green",
+            "index": 0
+           },
+           "2": {
+            "text": "Not home",
+            "color": "text",
+            "index": 1
+           },
+           "3": {
+            "text": "Failed",
+            "color": "red",
+            "index": 2
+           },
+           "4": {
+            "text": "Nothing new",
+            "color": "text",
+            "index": 3
+           }
+          }
+         }
+        ]
+       },
+       {
+        "id": "custom.cellOptions",
+        "value": {
+         "type": "color-text"
+        }
        }
       ]
      }
@@ -2672,8 +2727,8 @@
   },
   {
    "type": "barchart",
-   "title": "Worst phone signal",
-   "description": "Weakest Wi-Fi signal from the phone per drive.",
+   "title": "Slowest Wi-Fi link",
+   "description": "Slowest link speed to the phone per drive (sampled each minute).",
    "datasource": {
     "type": "prometheus",
     "uid": "${ds}"
@@ -2691,7 +2746,7 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "max by (log_seq) (max_over_time(u2ac_drive_signal_min_dbm[$__range]))",
+     "expr": "max by (log_seq) (max_over_time(u2ac_drive_link_min_bps[$__range]))",
      "instant": true,
      "range": false,
      "format": "table"
@@ -2710,7 +2765,7 @@
       },
       "renameByName": {
        "log_seq": "Drive",
-       "Value": "Worst signal"
+       "Value": "Slowest link"
       }
      }
     },
@@ -2750,7 +2805,7 @@
    ],
    "fieldConfig": {
     "defaults": {
-     "unit": "dBm",
+     "unit": "bps",
      "decimals": 0,
      "color": {
       "mode": "thresholds"
@@ -2764,11 +2819,11 @@
        },
        {
         "color": "#EAB839",
-        "value": -80
+        "value": 30000000.0
        },
        {
         "color": "green",
-        "value": -70
+        "value": 90000000.0
        }
       ]
      },
@@ -2778,7 +2833,7 @@
       "gradientMode": "none",
       "axisLabel": "",
       "axisPlacement": "auto",
-      "axisSoftMin": null
+      "axisSoftMin": 0
      }
     },
     "overrides": [
@@ -2977,15 +3032,15 @@
   },
   {
    "type": "stat",
-   "title": "Upload time",
-   "description": "How long the latest upload took (it starts before the hotspot; the limit is 4 s at a car start).",
+   "title": "At car start",
+   "description": "What the latest drive's start did: Sent (near home), Not home (home Wi-Fi not found: a ~0.1 s check), Failed, or Nothing new.",
    "datasource": {
     "type": "prometheus",
     "uid": "${ds}"
    },
    "gridPos": {
     "h": 4,
-    "w": 4,
+    "w": 3,
     "x": 0,
     "y": 40
    },
@@ -2996,7 +3051,108 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "max(u2ac_home_upload_seconds and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_home_upload_seconds))))",
+     "expr": "max((((u2ac_home_upload_result{result=\"pushed\"} * 1) or (u2ac_home_upload_result{result=\"absent\"} * 2) or (u2ac_home_upload_result{result=\"failed\"} * 3) or (u2ac_home_upload_result{result=\"none\"} * 4))) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (((u2ac_home_upload_result{result=\"pushed\"} * 1) or (u2ac_home_upload_result{result=\"absent\"} * 2) or (u2ac_home_upload_result{result=\"failed\"} * 3) or (u2ac_home_upload_result{result=\"none\"} * 4)))))))",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "decimals": 0,
+     "noValue": "\u2013",
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "text",
+        "value": null
+       }
+      ]
+     },
+     "mappings": [
+      {
+       "type": "value",
+       "options": {
+        "1": {
+         "text": "Sent",
+         "color": "green",
+         "index": 0
+        },
+        "2": {
+         "text": "Not home",
+         "color": "text",
+         "index": 1
+        },
+        "3": {
+         "text": "Failed",
+         "color": "red",
+         "index": 2
+        },
+        "4": {
+         "text": "Nothing new",
+         "color": "text",
+         "index": 3
+        }
+       }
+      },
+      {
+       "type": "special",
+       "options": {
+        "match": "null+nan",
+        "result": {
+         "text": "\u2013",
+         "color": "text",
+         "index": 99
+        }
+       }
+      }
+     ]
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "center",
+    "wideLayout": true,
+    "showPercentChange": false
+   },
+   "id": 28
+  },
+  {
+   "type": "stat",
+   "title": "Upload time",
+   "description": "How long the latest car-start upload that actually sent took (the limit is 4 s, before the hotspot starts).",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${ds}"
+   },
+   "gridPos": {
+    "h": 4,
+    "w": 3,
+    "x": 3,
+    "y": 40
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${ds}"
+     },
+     "expr": "max(((u2ac_home_upload_seconds and on(log_seq) u2ac_home_upload_result{result=\"pushed\"})) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) ((u2ac_home_upload_seconds and on(log_seq) u2ac_home_upload_result{result=\"pushed\"}))))))",
      "instant": true,
      "range": false
     }
@@ -3057,20 +3213,20 @@
     "wideLayout": true,
     "showPercentChange": false
    },
-   "id": 28
+   "id": 29
   },
   {
    "type": "stat",
-   "title": "Home Wi-Fi signal",
-   "description": "Signal of the home network where the car was parked, at the latest upload.",
+   "title": "Home signal",
+   "description": "Signal of the home network where the car was parked, at the latest upload that sent.",
    "datasource": {
     "type": "prometheus",
     "uid": "${ds}"
    },
    "gridPos": {
     "h": 4,
-    "w": 4,
-    "x": 4,
+    "w": 3,
+    "x": 6,
     "y": 40
    },
    "targets": [
@@ -3080,7 +3236,7 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "max(u2ac_home_upload_signal_dbm and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_home_upload_signal_dbm))))",
+     "expr": "max((u2ac_home_upload_signal_dbm) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_home_upload_signal_dbm)))))",
      "instant": true,
      "range": false
     }
@@ -3141,20 +3297,20 @@
     "wideLayout": true,
     "showPercentChange": false
    },
-   "id": 29
+   "id": 30
   },
   {
    "type": "stat",
-   "title": "Old lease used",
-   "description": "1 when DHCP did not answer in time and the dongle used its last address.",
+   "title": "Lease reused",
+   "description": "Yes when DHCP did not answer in time and the dongle reused its last address.",
    "datasource": {
     "type": "prometheus",
     "uid": "${ds}"
    },
    "gridPos": {
     "h": 4,
-    "w": 4,
-    "x": 8,
+    "w": 3,
+    "x": 9,
     "y": 40
    },
    "targets": [
@@ -3164,7 +3320,7 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
-     "expr": "max(u2ac_home_upload_lease_reused and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) u2ac_home_upload_lease_reused))))",
+     "expr": "max((u2ac_home_upload_lease_reused) and on(log_seq) (u2ac_flightlog_seq == scalar(max(u2ac_flightlog_seq and on(log_seq) (u2ac_home_upload_lease_reused)))))",
      "instant": true,
      "range": false
     }
@@ -3234,7 +3390,7 @@
     "wideLayout": true,
     "showPercentChange": false
    },
-   "id": 30
+   "id": 31
   },
   {
    "type": "barchart",
@@ -3445,7 +3601,7 @@
      "sort": "none"
     }
    },
-   "id": 31
+   "id": 32
   }
  ]
 }

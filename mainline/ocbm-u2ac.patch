@@ -203171,10 +203171,10 @@ index 0000000..8114b82
 \ No newline at end of file
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-aa b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-aa
 new file mode 100755
-index 0000000..24aa77f
+index 0000000..285b9f5
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-aa
-@@ -0,0 +1,1007 @@
+@@ -0,0 +1,1010 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# u2ac-aa start|stop|status|persist|aa-now|watch|home-now [all]|dev on|off|aa|flightlog [last|SEQ]  (Carlinkit U2AC, milouk 2026-11-26)
@@ -203422,8 +203422,10 @@ index 0000000..24aa77f
 +# details over Bluetooth ~6 s after the radios are up (car runs 2026-11-28), so the box ends before it needs it.
 +home_window() {
 +    [ -s "$P/u2ac-home.conf" ] || return 0
-+    n=0; until [ -e /run/u2ac-home/ready ] || [ $n -ge 20 ]; do sleep 0.05; n=$((n + 1)); done
-+    ls /run/u2ac-home/q/*.prom > /dev/null 2>&1 || return 0
++    # prep says from the slot headers how many slots are new (u2ac-home push waits for the bodies itself, after
++    # it found the network: away from home the window is one ~0.1 s scan)
++    n=0; until [ -s /run/u2ac-home/pending ] || [ $n -ge 30 ]; do sleep 0.05; n=$((n + 1)); done
++    [ "$(cat /run/u2ac-home/pending 2> /dev/null)" -gt 0 ] 2> /dev/null || return 0
 +    HS=${U2AC_HOME_S:-4}
 +    u2ac-home push "$HS" > /dev/null 2>&1 &
 +    hp=$!; n=0
@@ -203872,9 +203874,10 @@ index 0000000..24aa77f
 +# hours), in the second half of this boot's first slot: fl_write erased it with the slot and fills only the first
 +# half, and programming erased NOR needs no erase, so nothing stalls the rootfs reads in a session. The last line
 +# written before the power cut is the drive's summary: length, Android Auto time and drops, calls, peak temperature,
-+# worst phone signal, hotspot devices and reconnects, data, memory, CPU (u2ac-home sends it as u2ac_drive_*).
-+# Keys: up t ls(live s) ses err ring rst rep tmax smin sta dev join txf rx tx mem(kB) cpu(%); x = not known.
-+# DR_OFF, DR_N, dr_lt (live ticks) and the running extremes dr_tmax/dr_smin/dr_sta/dr_mem live in the saver loop.
++# slowest Wi-Fi link to the phone (brcmfmac gives no per-station signal in AP mode), hotspot devices and
++# reconnects, data, memory, CPU (u2ac-home sends it as u2ac_drive_*).
++# Keys: up t ls(live s) ses err ring rst rep tmax bmin(Mbit/s) sta dev join txf rx tx mem(kB) cpu(%); x = not known.
++# DR_OFF, DR_N, dr_lt (live ticks) and the running extremes dr_tmax/dr_bmin/dr_sta/dr_mem live in the saver loop.
 +dr_rec() {
 +    [ -n "${DR_OFF:-}" ] && [ "${DR_N:-0}" -lt 256 ] || return 0
 +    _o=$((DR_OFF + DR_N * 256))
@@ -203891,10 +203894,10 @@ index 0000000..24aa77f
 +          /sys/class/net/wlan0/statistics/tx_bytes; do v=; read -r v < "$_f" 2> /dev/null; echo "${v:-x}"; done
 +      grep -m 1 '^MemAvailable:' /proc/meminfo; head -n 1 /proc/stat
 +    } | awk -v up="$_up" -v t="$_t" -v ls="$((${dr_lt:-0} * 5))" -v rep="$_rep" -v rst="${_rst:-0}" \
-+            -v tmax="${dr_tmax:-x}" -v smin="${dr_smin:-x}" -v sta="${dr_sta:-0}" -v mem="${dr_mem:-x}" '
++            -v tmax="${dr_tmax:-x}" -v bmin="${dr_bmin:-x}" -v sta="${dr_sta:-0}" -v mem="${dr_mem:-x}" '
 +        /^@@/ { sec = substr($0, 3); next }
 +        sec == "" && /^Station/ { n++ }
-+        sec == "" && /^[ \t]*signal:/ { s = $2 + 0; if (smin == "x" || s < smin + 0) smin = s }
++        sec == "" && /^[ \t]*tx bitrate:/ { b = $3 + 0; if (b > 0 && (bmin == "x" || b < bmin + 0)) bmin = b }
 +        sec == "" && /^[ \t]*tx failed:/ { txf += $3 }
 +        sec == "aa" { if (index($0, "Starting to proxy data")) ses++; else if (index($0, "Connection error")) err++; else if (index($0, "RING")) ring++ }
 +        sec == "hap" { for (i = 1; i < NF; i++) if ($i == "AP-STA-CONNECTED") { dev[$(i + 1)] = 1; join++ } }
@@ -203905,11 +203908,11 @@ index 0000000..24aa77f
 +            split(v[5], c, " "); tot = 0; for (i = 2; i <= 8; i++) tot += c[i]
 +            cpu = tot ? int(100 * (tot - c[5] - c[6]) / tot) : 0
 +            if (n > sta) sta = n; nd = 0; for (d in dev) nd++
-+            printf "D1 up=%d t=%s ls=%d ses=%d err=%d ring=%d rst=%d rep=%d tmax=%s smin=%s sta=%d dev=%d join=%d txf=%d rx=%s tx=%s mem=%s cpu=%d\n", \
-+                up, t, ls, ses, err, ring, rst, rep, tmax, smin, sta, nd, join, txf, v[2], v[3], mem, cpu
-+            print tmax, smin, sta, mem
++            printf "D1 up=%d t=%s ls=%d ses=%d err=%d ring=%d rst=%d rep=%d tmax=%s bmin=%s sta=%d dev=%d join=%d txf=%d rx=%s tx=%s mem=%s cpu=%d\n", \
++                up, t, ls, ses, err, ring, rst, rep, tmax, bmin, sta, nd, join, txf, v[2], v[3], mem, cpu
++            print tmax, bmin, sta, mem
 +        }' > /run/dr.rec 2> /dev/null || return 0
-+    { read -r _l; read -r dr_tmax dr_smin dr_sta dr_mem; } < /run/dr.rec
++    { read -r _l; read -r dr_tmax dr_bmin dr_sta dr_mem; } < /run/dr.rec
 +    printf '%-255.255s\n' "$_l" > /run/dr.line
 +    dd if=/run/dr.line of="$FL_D" bs=256 seek=$((_o / 256)) conv=notrunc 2> /dev/null && DR_N=$((DR_N + 1))
 +    rm -f /run/dr.rec /run/dr.line
@@ -204184,10 +204187,10 @@ index 0000000..24aa77f
 +esac
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-home b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-home
 new file mode 100755
-index 0000000..b4fd55f
+index 0000000..c3f4ae6
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-home
-@@ -0,0 +1,284 @@
+@@ -0,0 +1,305 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# u2ac-home prep|push [SECONDS]|cleanup|status   (Carlinkit U2AC, milouk 2026-11-28)
@@ -204243,8 +204246,8 @@ index 0000000..b4fd55f
 +}
 +
 +prep() {
-+    rm -rf "$H/q" "$H/ready"; mkdir -p "$H/q"
-+    conf || { : > "$H/ready"; return 0; }
++    rm -rf "$H/q" "$H/ready" "$H/pending"; mkdir -p "$H/q"
++    conf || { echo 0 > "$H/pending"; : > "$H/ready"; return 0; }
 +    _m=0; [ -s "$P/u2ac-home.sent" ] && read -r _m < "$P/u2ac-home.sent"
 +    case $_m in '' | *[!0-9]*) _m=0 ;; esac
 +    [ -n "${U2AC_HOME_ALL:-}" ] && _m=0
@@ -204253,6 +204256,10 @@ index 0000000..b4fd55f
 +        for _h in $(sed -n 's/.* home=\([0-9][0-9]*\).*/\1/p' "$H/list"); do [ "$_h" -gt "$_m" ] && _m=$_h; done
 +    fi
 +    echo "$_m" > "$H/base"
++    # how many slots are newer than the mark, from the headers alone (fast): the car-start upload looks for the
++    # network on this, while the bodies are still being read below
++    awk -v m="$_m" '{ for (i = 1; i <= NF; i++) if ($i ~ /^seq=[0-9]+$/ && substr($i, 5) + 0 > m + 0) n++ } END { print n + 0 }' \
++        "$H/list" > "$H/pending.tmp" && mv -f "$H/pending.tmp" "$H/pending"
 +    while read -r _l; do
 +        _s=$(echo "$_l" | sed -n 's/.* seq=\([0-9][0-9]*\) .*/\1/p')
 +        _w=$(echo "$_l" | sed -n 's/.* why=\([A-Za-z0-9+_-]*\).*/\1/p')
@@ -204291,7 +204298,7 @@ index 0000000..b4fd55f
 +        g("u2ac_drive_sessions", v["ses"]); g("u2ac_drive_drops", (v["ses"] + 0 > 1) ? v["ses"] - 1 : 0)
 +        g("u2ac_drive_connection_errors", v["err"]); g("u2ac_drive_rings", v["ring"])
 +        g("u2ac_drive_relay_restarts", v["rst"]); g("u2ac_drive_radio_repairs", v["rep"])
-+        g("u2ac_drive_temperature_max_celsius", v["tmax"]); g("u2ac_drive_signal_min_dbm", v["smin"])
++        g("u2ac_drive_temperature_max_celsius", v["tmax"]); if (v["bmin"] != "" && v["bmin"] != "x") g("u2ac_drive_link_min_bps", v["bmin"] * 1000000)
 +        g("u2ac_drive_stations_max", v["sta"]); g("u2ac_drive_hotspot_devices", v["dev"]); g("u2ac_drive_hotspot_joins", v["join"])
 +        g("u2ac_drive_tx_failed", v["txf"]); g("u2ac_drive_rx_bytes", v["rx"]); g("u2ac_drive_tx_bytes", v["tx"])
 +        if (v["mem"] != "x" && v["mem"] != "") g("u2ac_drive_memory_available_min_bytes", v["mem"] * 1024)
@@ -204380,21 +204387,38 @@ index 0000000..b4fd55f
 +    T0=$(cs); END=$((T0 + BOX * 100)); NPUSH=0
 +    mkdir -p "$H"
 +    conf || { result failed "not set up"; return 1; }
-+    [ -e "$H/ready" ] || prep
-+    set -- $(ls "$H/q" 2> /dev/null | sed -n 's/^\([0-9][0-9]*\)\.prom$/\1/p' | sort -n)
-+    [ $# -gt 0 ] || { result none "nothing new to send"; return 0; }
++    # by hand: the bodies first (nothing new = no network at all). At a car start (BOX < 10) prep is still reading
++    # the slots in the background: look for the network first (away from home that is all there is to it) and
++    # wait for the bodies only once it is found
++    if [ "$BOX" -ge 10 ]; then
++        [ -e "$H/ready" ] || prep
++        ls "$H/q" 2> /dev/null | grep -q '\.prom$' || { result none "nothing new to send"; return 0; }
++    fi
 +    trap 'cleanup; exit 1' TERM INT
 +    ip link set wlan0 down 2> /dev/null; iw dev wlan0 set type managed 2> /dev/null
 +    ip link set wlan0 up 2> /dev/null || { cleanup; result failed "wlan0 did not come up"; return 1; }
-+    # 1. is it here? Its last channel (0.07 s on the unit), else the usual ones; by hand every channel (2.6 s)
++    TU=$(cs)
++    # 1. is it here? At a car start only on the channel it was found on last time (0.07 s on the unit: the
++    # usual 7 channels took 1.8 and 4.6 s on the road, holding the hotspot back), or on those while none is known.
++    # By hand: its channel, the usual ones, then every channel (2.6 s)
 +    F=; [ -s "$P/u2ac-home.freq" ] && read -r F < "$P/u2ac-home.freq"
 +    case $F in *[!0-9]*) F= ;; esac
 +    COMMON="2412 2437 2462 5180 5200 5220 5240"
-+    if [ -n "$F" ]; then scan "$F" || scan "$(echo $COMMON | tr ' ' '\n' | grep -vx "$F" | tr '\n' ' ')"
-+    else scan "$COMMON"; fi || { [ "$BOX" -ge 10 ] && scan ""; } || {
-+        cleanup; result absent "$SSID not in range"; return 3; }
++    if [ "$BOX" -lt 10 ]; then
++        if [ -n "$F" ]; then scan "$F"; else scan "$COMMON"; fi
++    else
++        { [ -n "$F" ] && scan "$F"; } || scan "$COMMON" || scan ""
++    fi || { _sc=$(( $(cs) - TU )); cleanup; result absent "$SSID not in range (wlan0 up $(sec $((TU - T0))), scan $(sec $_sc))"; return 3; }
 +    [ "$BFREQ" = "$F" ] || echo "$BFREQ" > "$P/u2ac-home.freq"
 +    T1=$(cs)
++    # the bodies (still being read by prep at a car start)
++    until [ -e "$H/ready" ]; do
++        [ "$(cs)" -lt "$END" ] || { cleanup; result failed "the logs were not read in time"; return 1; }
++        sleep 0.05
++    done
++    set -- $(ls "$H/q" 2> /dev/null | sed -n 's/^\([0-9][0-9]*\)\.prom$/\1/p' | sort -n)
++    [ $# -gt 0 ] || { cleanup; result none "nothing new to send"; return 0; }
++    TW=$(cs)
 +    # 2. join: this BSS, this channel, the stored PMK (no passphrase hashing on the A7)
 +    _sh=$(printf '%s' "$SSID" | hexdump -v -e '1/1 "%02x"')
 +    (umask 077; printf 'ctrl_interface=%s/wpa\nap_scan=1\nnetwork={\n\tssid=%s\n\tbssid=%s\n\tpsk=%s\n\tkey_mgmt=WPA-PSK\n\tproto=RSN\n\tieee80211w=1\n\tscan_freq=%s\n\tfreq_list=%s\n}\n' \
@@ -204447,10 +204471,10 @@ index 0000000..b4fd55f
 +        [ "$(cat "$P/u2ac-home.sent" 2> /dev/null)" = "$_last" ] || echo "$_last" > "$P/u2ac-home.sent"
 +    fi
 +    cleanup
-+    printf 'scan=%s join=%s address=%s signal=%s lease=%s\n' $((T1 - T0)) $((T2 - T1)) $((T3 - T2)) "$BSIG" \
++    printf 'scan=%s join=%s address=%s signal=%s lease=%s\n' $((T1 - T0)) $((T2 - TW)) $((T3 - T2)) "$BSIG" \
 +        "$([ "$HOW" = DHCP ] && echo 0 || echo 1)" > "$H/stats"
 +    if [ "$NPUSH" = $# ]; then
-+        result pushed "sent $NPUSH log(s) up to seq $_last to $HP (scan $(sec $((T1 - T0))), join $(sec $((T2 - T1))) at $BSIG dBm, address $(sec $((T3 - T2))) by $HOW)"
++        result pushed "sent $NPUSH log(s) up to seq $_last to $HP (scan $(sec $((T1 - T0))), join $(sec $((T2 - TW))) at $BSIG dBm, address $(sec $((T3 - T2))) by $HOW)"
 +    elif [ "$NPUSH" -gt 0 ]; then result failed "sent $NPUSH of $# log(s), the server stopped answering"
 +    else result failed "the server at $HP did not take the upload ($(head -c 80 "$H/wget.err" 2> /dev/null | tr '\n' ' '))"; fi
 +    [ "$NPUSH" = $# ]

@@ -38,8 +38,8 @@ slot() {
     rm -f /tmp/recs
 }
 slot 1 bench-test 0
-printf '%s\n' 'D1 up=900 t=x ls=850 ses=1 err=0 ring=0 rst=0 rep=0 tmax=55 smin=-60 sta=1 dev=1 join=1 txf=2 rx=100 tx=10 mem=70000 cpu=30' \
-    'D1 up=1800 t=x ls=1700 ses=2 err=1 ring=4 rst=0 rep=1 tmax=61 smin=-71 sta=2 dev=2 join=3 txf=12 rx=500000000 tx=20000000 mem=60000 cpu=35' > /tmp/recs
+printf '%s\n' 'D1 up=900 t=x ls=850 ses=1 err=0 ring=0 rst=0 rep=0 tmax=55 bmin=162 sta=1 dev=1 join=1 txf=2 rx=100 tx=10 mem=70000 cpu=30' \
+    'D1 up=1800 t=x ls=1700 ses=2 err=1 ring=4 rst=0 rep=1 tmax=61 bmin=6.5 sta=2 dev=2 join=3 txf=12 rx=500000000 tx=20000000 mem=60000 cpu=35' > /tmp/recs
 slot 2 session+60s 1
 slot 3 start+90s 1 "" 1795870000
 
@@ -99,7 +99,7 @@ has "body as sent" '^u2ac_aa_event_seconds{event="proxying"} 22.3$' /run/pgw.bod
 # the drive summary (last record) and the wall-clock times
 has "drive length" '^u2ac_drive_seconds 1800$' /run/pgw.body.2
 has "drive drops" '^u2ac_drive_drops 1$' /run/pgw.body.2
-has "drive worst signal" '^u2ac_drive_signal_min_dbm -71$' /run/pgw.body.2
+has "drive slowest link" '^u2ac_drive_link_min_bps 6500000$' /run/pgw.body.2
 has "drive devices" '^u2ac_drive_hotspot_devices 2$' /run/pgw.body.2
 has "drive memory" '^u2ac_drive_memory_available_min_bytes 61440000$' /run/pgw.body.2
 has "drive cpu" '^u2ac_drive_cpu_busy_ratio 0.35$' /run/pgw.body.2
@@ -129,26 +129,32 @@ chk "nothing left in RAM" "$(ls /run/u2ac-home/wpa.conf /run/u2ac-home/ip 2> /de
 [ $dt -lt 800 ] && pass=$((pass + 1)) || { failn=$((failn + 1)); echo "FAIL push took $dt cs"; }
 echo "--- B: $(R)"
 
-# C. nothing new: no network
-: > /run/calls; u2ac-home prep; u2ac-home push 4 > /dev/null; chk "nothing rc" $? 0
+# C. nothing new: prep says 0 pending (home_window then never starts the push); by hand: no network either
+: > /run/calls; u2ac-home prep; chk "nothing pending" "$(cat /run/u2ac-home/pending)" 0
+u2ac-home push 20 > /dev/null; chk "nothing rc" $? 0
 chk "nothing state" "$(state)" none
 hasnt "nothing: no scan" '^iw dev wlan0 scan' /run/calls
 
 # D. the mark a drive left in a slot header (home=) counts like the persisted one
 rm -f /run/persist/u2ac-home.sent; slot 4 session+60s 1 4
-u2ac-home prep; chk "header mark" "$(cat /run/u2ac-home/base) $(ls /run/u2ac-home/q | wc -l)" "4 0"
+u2ac-home prep; chk "header mark" "$(cat /run/u2ac-home/base) $(ls /run/u2ac-home/q | wc -l) $(cat /run/u2ac-home/pending)" "4 0 0"
 slot 5 session+60s 1
-u2ac-home prep; chk "after the header mark" "$(ls /run/u2ac-home/q | tr '\n' ' ')" "5.prom "
+u2ac-home prep; chk "after the header mark" "$(ls /run/u2ac-home/q | tr '\n' ' ') $(cat /run/u2ac-home/pending)" "5.prom  1"
 
-# E. away from home: the last channel, then the usual ones, then give up (no join attempt)
+# E. away from home at a car start: one scan, on the known channel, then give up (no join attempt)
 rm -f /run/home-here; : > /run/calls
 t0=$(cs); u2ac-home push 4 > /dev/null; rc=$?; dt=$(( $(cs) - t0 ))
 chk "absent rc" $rc 3
 chk "absent state" "$(state)" absent
-chk "absent scans" "$(grep -c '^iw dev wlan0 scan' /run/calls)" 2
+has "absent time split" 'Home Net not in range (wlan0 up [0-9]*\.[0-9]* s, scan [0-9]*\.[0-9]* s)' /run/u2ac-home/result
+chk "absent scans" "$(grep -c '^iw dev wlan0 scan' /run/calls)" 1
 has "absent: last channel first" '^iw dev wlan0 scan freq 2437 ssid Home Net$' /run/calls
 hasnt "absent: no join" '^wpa_supplicant' /run/calls
-[ $dt -lt 150 ] && pass=$((pass + 1)) || { failn=$((failn + 1)); echo "FAIL absent took $dt cs"; }
+[ $dt -lt 100 ] && pass=$((pass + 1)) || { failn=$((failn + 1)); echo "FAIL absent took $dt cs"; }
+# E2. by hand away from home: the known channel, the usual ones, then every channel
+: > /run/calls; u2ac-home push 20 > /dev/null; chk "absent by hand rc" $? 3
+chk "absent by hand scans" "$(grep '^iw dev wlan0 scan' /run/calls | sed 's/ ssid .*//' | tr '\n' '|')" \
+    "iw dev wlan0 scan freq 2437|iw dev wlan0 scan freq 2412 2437 2462 5180 5200 5220 5240|iw dev wlan0 scan|"
 
 # F. the network is there but the join never completes: the box ends it, nothing left running
 : > /run/home-here; : > /run/home-nojoin; rm -f /fake/net/wlan0/operstate; : > /run/calls
@@ -182,6 +188,14 @@ chk "refused state" "$(state)" failed
 chk "refused mark unchanged" "$(cat /run/persist/u2ac-home.sent 2> /dev/null)" 5
 echo "--- G: $(R)"
 rm -f /run/pgw.fail
+
+# G2. a car start where prep is still reading the slots: the scan goes first, then the push waits for the bodies
+rm -rf /run/u2ac-home/q /run/u2ac-home/ready; : > /run/calls
+( sleep 1; u2ac-home prep ) &
+t0=$(cs); u2ac-home push 6 > /dev/null; rc=$?; dt=$(( $(cs) - t0 ))
+chk "late bodies rc" $rc 0
+has "late bodies sent" 'sent 1 log(s) up to seq 6' /run/u2ac-home/result
+[ $dt -ge 100 ] && pass=$((pass + 1)) || { failn=$((failn + 1)); echo "FAIL late bodies: push did not wait ($dt cs)"; }
 
 # H. status line, and the log carries the outcomes
 chk "status" "$(u2ac-home status | cut -c1-48)" "home upload: on (to 127.0.0.1:19091 over Home Ne"
