@@ -27,11 +27,11 @@ modified. The new kernel goes in through the vendor's own kernel-staging path.
 
 ## Features
 
-- **Wireless Android Auto** through [aa-proxy-rs](https://github.com/aa-proxy/aa-proxy-rs) v1.3.0 with six
-  [patches](mainline/aa-build/patches): cars that ask the driver before switching (e.g. Ford SYNC 3) get time to
-  answer, head units that send no zero-length packets no longer stall, 16 KiB USB writes for video, the
-  hands-free guard, the Bluetooth hand-off finishing in the background so the car gets USB about 2.5 s sooner,
-  and the guard starting with the Bluetooth hand-off instead of after it.
+- **Wireless Android Auto** through [aa-proxy-rs](https://github.com/aa-proxy/aa-proxy-rs). Its main branch now
+  has our fixes for cars that ask the driver before switching (e.g. Ford SYNC 3), for head units that send no
+  zero-length packets, and 16 KiB USB writes for video, as settings the dongle turns on. Two
+  [patches](mainline/aa-build/patches) on top add the hands-free guard and let the Bluetooth hand-off finish in
+  the background, so the car gets USB about 2.5 s sooner.
 - **USB to the car without out-of-tree code**: the Android Open Accessory handshake runs on mainline FunctionFS.
 - **Calls and microphone stay on the car's Bluetooth.** No call audio ever passes through the dongle.
 - **Hands-free guard**: from the first Bluetooth contact of each start, the dongle stays connected to the phone
@@ -131,8 +131,8 @@ sh build-u2ac.sh
 RB_TOP=/build/k7215 sh selftest/run.sh out-7.2.15/nousb/rootfs.img
 ```
 
-aa-proxy-rs ships prebuilt in the patch. Rebuild it with `aa-build/build.sh v1.3.0` (static armv7 musl, patches
-applied).
+aa-proxy-rs ships prebuilt in the patch. Rebuild it with `aa-build/build.sh` (static armv7 musl, upstream main at
+a fixed commit, patches applied).
 
 ## Install
 

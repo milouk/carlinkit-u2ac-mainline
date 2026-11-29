@@ -46,6 +46,7 @@ Wi-Fi/Bluetooth names, paired phones and startup mode.
 - `u2ac-led-off`: status light dark (the WS2812B draws ~5-20 mA lit).
 - `u2ac-ffs-chunk` (contents 512..16384): USB transfer size toward the car. 16384 default. A head unit that
   drops/re-powers USB in a loop (VAG reports, aa-proxy-rs #131/#144): `echo 512 > /run/persist/u2ac-ffs-chunk`.
+  u2ac-aa's aa_conf writes it into aa-proxy-rs's `usb_gadget_write_transfer_bytes` at every relay start.
 - `audio_max_unacked` (the "voice commands drop words" tweak) only acts with `mitm = true`. Our build runs aa-proxy-rs
   in passthrough (no head-unit certificates), so it is a no-op here and is not offered in the web UI.
   Confirm `iw reg get` shows GR. Never let aa-proxy-rs generate hostapd.conf (its template has TKIP = 54 Mbps cap).
@@ -92,8 +93,10 @@ Measured on the unit in RAM 2026-11-27: the Mac configures it after 224 ms, `noa
 A pyusb head unit got [2, 0] and the device left the bus 0.2 s later. Maintenance on a computer takes ~3.5 s
 longer than before.
 
-## Hands-free guard: incoming calls on SYNC 3 (aa-build patches 0004, 0006)
-- 0006 (2026-11-28): the guard starts right after the phone's AA Wireless RFCOMM is accepted (one guard at a time)
+## Hands-free guard: incoming calls on SYNC 3 (aa-build patch 0002, aa-proxy-rs PR #152)
+- 2026-11-29: the guard is the config option `hfp_guard` (was the AA_HFP_GUARD=1 environment variable), the
+  way upstream asks for new behaviour (AGENTS.md). aa_conf sets it from the guard switch at every relay start.
+- 2026-11-28: the guard starts right after the phone's AA Wireless RFCOMM is accepted (one guard at a time)
   and the bootstrap no longer disconnects the phone (only the AA RFCOMM and the HSP stub close). Bench, real Pixel:
   guard connected 3.9 s after the phone's Bluetooth, before its hotspot join (was after the whole bootstrap,
   34 s after power-on in a car run, SYNC's own HFP ~20 s earlier). An AA restart still ends the guard and
@@ -104,7 +107,7 @@ never the dongle. The incoming one opened its audio link while still ringing (in
 "Use Phone Ringtone" fixes it, but the car resets that setting every drive, and Android 17 dropped the
 developer option that turned in-band ringing off. Android's HeadsetService turns in-band ringing off for
 every hands-free device while more than one is connected (`updateInbandRinging`, `+BSIR: 0`). So after the
-Bluetooth bootstrap aa-proxy-rs (AA_HFP_GUARD=1, set by u2ac-aa) connects to the phone as a hands-free unit
+Bluetooth bootstrap aa-proxy-rs (`hfp_guard = true`, set by u2ac-aa) connects to the phone as a hands-free unit
 with no features and sends `AT+ANDROID=SINKAUDIOPOLICY,2,2,2`: never active, no calls, no in-band ringing.
 The phone stores that per device (seen in its database: call_establish, set_active_after_connection and
 in_band_ringtone all NOT_ALLOWED) and refuses to make the dongle the active device (ActiveDeviceManager
@@ -133,9 +136,11 @@ echo frames 64..16384 B, 3 MB bulk), fakephone on the dongle plays the phone (aa
 RAM only, NCM comes back after --dur. Logs in carsim/out/. 2026-11-26 it reproduced the car failure: v1.3.0
 waits 6 s for ACCESSORY_START (MTP stage) and io_loop 8 s for the switch, so a car that asks the driver
 first (SYNC 3 "Enable Android Auto?") got the gadget torn down and the phone dropped (then the BT handshake
-again = the cyan blinking until a manual connect). aa-build patch 0003: AA_MTP_WAIT_SECS (90), AA_ENABLE_WAIT_SECS
-(30), AA_USB_READY_SECS (300, main now reports a failed USB setup at once), AOA/ep0 events logged at info, and
-car->dongle reads per max packet again (a car without zero-length packets stalled 512/4096/8192-B frames).
+again = the cyan blinking until a manual connect). The fix (our PR #151) is upstream since 2026-11-29 as
+config options: `usb_gadget_accessory_start_wait_secs` (our 90), `usb_gadget_enable_wait_secs` (our 30), the
+switch wait derived from them (8 + 84 x 2 + 25 = 201 s), AOA/ep0 events logged at info, and car->dongle reads
+per max packet (a car without zero-length packets stalled 512/4096/8192-B frames). A relay that is not flashed
+yet runs with these on the old config: `--env toml:usb_gadget_accessory_start_wait_secs=90` etc.
 
 ## Re-flash the rootfs later (from the r3 rootfs, dongle on the Mac)
 `flash-r3.sh to-recovery` (one recovery boot, writes a bootstate request), then `wait`, `check`,
@@ -153,7 +158,7 @@ dry run (car / computer / dev). Must end `selftest: 0 failure(s)`.
 - Causes on our side: xz squashfs reads on the single core (bluetoothd 2.1 s cold / 0.3 s cached, aa-proxy-rs
   2.2 s / 0.01 s; its 4.7 s pre-read lost the race), and aa-proxy-rs finishing the Bluetooth wrap-up (phone
   disconnect ~2.4 s) before it starts USB. Fixes (rootfs 4b1bf7ae): D-Bus at once + the BT stack read first,
-  aa-build patch 0005 (wrap-up in the background), "BT: address set" stamp, hostapd -t timestamps.
+  aa-build patch 0005 (wrap-up in the background, now upstream-style `bt_wrapup_in_background`, patch 0001), "BT: address set" stamp, hostapd -t timestamps.
 - Not ours: the phone's hotspot join (two associations per start in both logs) and SYNC's projection start.
 - 2026-11-28 two drives on rootfs f931b806 (early relay, zstd relay, NOR boost, guard 0006): radios 7.1 and
   7.5 s, BT up 9.6 and 9.8, relay first line 11.2 and 11.5, phone on Bluetooth 11.5 and 11.8 (was 14.0), phone

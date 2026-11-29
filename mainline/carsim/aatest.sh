@@ -7,7 +7,10 @@
 T=/run/aatest
 BIN=${1:-/usr/bin/aa-proxy-rs}; DUR=${2:-150}
 shift 2 2> /dev/null
-for kv in "$@"; do export "$kv"; done
+# VAR=VALUE is exported; toml:KEY=VALUE sets KEY in the test's config.toml (e.g. a new relay's settings
+# before a flash brings them: toml:usb_gadget_accessory_start_wait_secs=90)
+TOML=
+for kv in "$@"; do case $kv in toml:*) TOML="$TOML ${kv#toml:}" ;; *) export "$kv" ;; esac; done
 cd "$T" || exit 1
 rm -f aa-proxy-rs.log stderr.log fakephone.log dmesg.txt sample.log done
 # PHONE=1: the real phone instead of fakephone (aa-proxy-rs dials the known phones over Bluetooth, the phone
@@ -16,6 +19,9 @@ AS='127.0.0.1:5299'; [ "${PHONE:-0}" = 1 ] && AS=
 sed -e "s|^  aa_server_tcp_addr = .*|  aa_server_tcp_addr = \"$AS\"|" \
     -e 's|^  logfile = .*|  logfile = "/run/aatest/aa-proxy-rs.log"|' \
     -e 's|^  debug = .*|  debug = true|' /run/aa-etc/config.toml > config.toml
+for kv in $TOML; do
+    k=${kv%%=*}; sed -i "/^[[:space:]]*$k[[:space:]]*=/d" config.toml; echo "  $k = ${kv#*=}" >> config.toml
+done
 dmesg -c > /dev/null 2>&1
 FP=
 [ "${PHONE:-0}" = 1 ] || { ./fakephone 5299 2> fakephone.log & FP=$!; }
