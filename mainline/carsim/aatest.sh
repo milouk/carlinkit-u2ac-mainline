@@ -43,6 +43,7 @@ AP=$!
     echo "$(cut -d' ' -f1 /proc/uptime) id=$(cat /sys/kernel/config/usb_gadget/*/idProduct 2> /dev/null | tr '\n' ,)" \
         "udc=$(cat /sys/class/udc/*/state 2> /dev/null) $(grep VmRSS /proc/$(pidof aa-proxy-rs)/status 2> /dev/null | tr -s ' ')" \
         "load=$(cut -d' ' -f1 /proc/loadavg) led=$(cat /sys/class/leds/rgb:status/color 2> /dev/null)" \
+        "cpu_ticks=$(awk '{ print $14 + $15 }' /proc/$(pidof aa-proxy-rs | cut -d' ' -f1)/stat 2> /dev/null)" \
         "tcp5288=$(grep -ciE '^ *[0-9]+: [0-9A-F]+:14A8 [0-9A-F:]+ 01 ' /proc/net/tcp)"
     sleep 1; done > sample.log 2>&1 ) &
 sleep "$DUR"

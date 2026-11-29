@@ -135,6 +135,12 @@ aa-proxy-rs users run it, the SYNC 3 is not confirmed yet.
 - carsim forces `mitm = false` in its test config (fakephone and mockhu have no TLS); `--env toml:mitm=true`
   overrides it. A MITM desk test needs Google's Desktop Head Unit (sdkmanager "extras;google;auto") on the Mac
   as the car over USB, and the real phone.
+- Desk test 2026-11-29 (DHU 800x480 @160, real Pixel): the phone accepts hu_cert, Android Auto runs through the
+  dongle. DHU checks dates and REJECTS the expired md_cert ("certificate has expired"); tested further with DHU's
+  clock alone set to 2021. dpi 130: smaller UI, wider map pane, more streets. Relay CPU of one core over a ~110 s
+  session: passthrough 6.4 %, MITM dpi 130 11.4 % (same screen), MITM 160 17.4 % (busier screen). The SYNC 3 is
+  untested: **if it checks the date, every MITM session fails and there is NO automatic passthrough fallback**
+  (aa-proxy-rs saw a finished handshake). Switch MITM off on the hotspot (http://10.0.0.1, Car screen), reboot.
 - Cost: every byte both ways is decrypted and encrypted again on the one A7 core (no usable AES engine); the
   drive records' cpu field shows it. A failed TLS setup loses that session (aa-proxy-rs then stays in
   passthrough until it restarts).
