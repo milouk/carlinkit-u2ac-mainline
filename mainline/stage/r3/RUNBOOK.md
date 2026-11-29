@@ -93,9 +93,10 @@ Measured on the unit in RAM 2026-11-27: the Mac configures it after 224 ms, `noa
 A pyusb head unit got [2, 0] and the device left the bus 0.2 s later. Maintenance on a computer takes ~3.5 s
 longer than before.
 
-## Hands-free guard: incoming calls on SYNC 3 (aa-build patch 0002, aa-proxy-rs PR #152)
-- 2026-11-29: the guard is the config option `hfp_guard` (was the AA_HFP_GUARD=1 environment variable), the
-  way upstream asks for new behaviour (AGENTS.md). aa_conf sets it from the guard switch at every relay start.
+## Hands-free guard: incoming calls on SYNC 3 (aa-proxy-rs upstream, our PR #152)
+- 2026-11-29: upstream took it as the config option `bt_hfp_guard` (was our AA_HFP_GUARD=1 environment variable),
+  read at relay start, off by default, not used with `bt_sco`. aa_conf sets it from the guard switch at every
+  relay start.
 - 2026-11-28: the guard starts right after the phone's AA Wireless RFCOMM is accepted (one guard at a time)
   and the bootstrap no longer disconnects the phone (only the AA RFCOMM and the HSP stub close). Bench, real Pixel:
   guard connected 3.9 s after the phone's Bluetooth, before its hotspot join (was after the whole bootstrap,
@@ -107,7 +108,7 @@ never the dongle. The incoming one opened its audio link while still ringing (in
 "Use Phone Ringtone" fixes it, but the car resets that setting every drive, and Android 17 dropped the
 developer option that turned in-band ringing off. Android's HeadsetService turns in-band ringing off for
 every hands-free device while more than one is connected (`updateInbandRinging`, `+BSIR: 0`). So after the
-Bluetooth bootstrap aa-proxy-rs (`hfp_guard = true`, set by u2ac-aa) connects to the phone as a hands-free unit
+Bluetooth bootstrap aa-proxy-rs (`bt_hfp_guard = true`, set by u2ac-aa) connects to the phone as a hands-free unit
 with no features and sends `AT+ANDROID=SINKAUDIOPOLICY,2,2,2`: never active, no calls, no in-band ringing.
 The phone stores that per device (seen in its database: call_establish, set_active_after_connection and
 in_band_ringtone all NOT_ALLOWED) and refuses to make the dongle the active device (ActiveDeviceManager
@@ -158,7 +159,7 @@ dry run (car / computer / dev). Must end `selftest: 0 failure(s)`.
 - Causes on our side: xz squashfs reads on the single core (bluetoothd 2.1 s cold / 0.3 s cached, aa-proxy-rs
   2.2 s / 0.01 s; its 4.7 s pre-read lost the race), and aa-proxy-rs finishing the Bluetooth wrap-up (phone
   disconnect ~2.4 s) before it starts USB. Fixes (rootfs 4b1bf7ae): D-Bus at once + the BT stack read first,
-  aa-build patch 0005 (wrap-up in the background, now upstream-style `bt_wrapup_in_background`, patch 0001), "BT: address set" stamp, hostapd -t timestamps.
+  aa-build patch 0005 (wrap-up in the background, upstream since 2026-11-29 as the default), "BT: address set" stamp, hostapd -t timestamps.
 - Not ours: the phone's hotspot join (two associations per start in both logs) and SYNC's projection start.
 - 2026-11-28 two drives on rootfs f931b806 (early relay, zstd relay, NOR boost, guard 0006): radios 7.1 and
   7.5 s, BT up 9.6 and 9.8, relay first line 11.2 and 11.5, phone on Bluetooth 11.5 and 11.8 (was 14.0), phone

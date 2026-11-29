@@ -158,9 +158,9 @@ for sc in car carncm computer dev; do
     && { [ $sc != carncm ] || echo "$out" | grep -q 'USB: NCM off the port'; } \
     && ok "usb at boot: $sc (probe $pv)" || { bad "usb at boot: $sc"; echo "$out" | grep -- '--- ncm udc\|usb probe\|NCM off'; }
   # the hands-free guard: on by default when aa-proxy-rs runs, off with its persist flag (carncm sets it)
-  # (config.toml: hfp_guard, set by aa_conf from the persist flag; the SYNC 3's USB waits and transfer size)
+  # (config.toml: bt_hfp_guard, set by aa_conf from the persist flag; the SYNC 3's USB waits and transfer size)
   case $sc in car) hg='guard=true+ ' hs=on;; carncm) hg='guard=false+ ' hs=off;; *) hg= hs=on;; esac
-  if [ -z "$hg" ] || echo "$out" | grep -q "^aa-proxy-rs xfer=16384+ ${hg}start=90+ enable=30+ wrapup=true+ legacy=true+ "; then
+  if [ -z "$hg" ] || echo "$out" | grep -q "^aa-proxy-rs xfer=16384+ ${hg}start=90+ enable=30+ legacy=true+ "; then
     echo "$out" | grep -q "^hands-free guard: $hs" && ok "hands-free guard: $sc ($hs)" || bad "hands-free guard status: $sc"
   else bad "relay config (guard, USB): $sc"; echo "$out" | grep '^aa-proxy-rs '; fi
   # every module after its dependencies (busybox modprobe got this wrong on the unit), the BD address set
@@ -238,7 +238,7 @@ echo "$out" | grep -q -- '--- home log: sent 1 log(s) up to seq 7 to 127.0.0.1:1
   && ok "home upload at boot: before the hotspot, its mark in the next slot" \
   || { bad "home upload at boot"; echo "$out" | grep -- '--- home\|home upload\|AP up\|did not'; }
 # (same run) an old saved config.toml without the USB/guard settings gets ours once, the chunk switch's 4096
-echo "$out" | grep -q '^aa-proxy-rs xfer=4096+ guard=true+ start=90+ enable=30+ wrapup=true+ legacy=true+ ' \
+echo "$out" | grep -q '^aa-proxy-rs xfer=4096+ guard=true+ start=90+ enable=30+ legacy=true+ ' \
   && ok "relay config: an old saved config.toml gets the new settings once, the switch's chunk size" \
   || { bad "relay config of an old saved config.toml"; echo "$out" | grep '^aa-proxy-rs '; }
 

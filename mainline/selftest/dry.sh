@@ -65,7 +65,7 @@ mk /sbin/udhcpc 'echo "udhcpc $*" >> /run/stub.calls; while [ $# -gt 0 ]; do cas
 interface=wlan0 ip=192.168.77.20 mask=24 router=192.168.77.1 "$S" bound'
 # the stand-in relay reports the settings it would read from its config.toml (u2ac-aa's aa_conf writes them)
 mk /usr/bin/aa-proxy-rs 'c() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*/\1/p" /run/aa-etc/config.toml | tr "\n" "+"; }
-echo "aa-proxy-rs xfer=$(c usb_gadget_write_transfer_bytes) guard=$(c hfp_guard) start=$(c usb_gadget_accessory_start_wait_secs) enable=$(c usb_gadget_enable_wait_secs) wrapup=$(c bt_wrapup_in_background) legacy=$(c legacy) cwd=$(pwd)" >> /run/stub.calls; sleep 600'
+echo "aa-proxy-rs xfer=$(c usb_gadget_write_transfer_bytes) guard=$(c bt_hfp_guard) start=$(c usb_gadget_accessory_start_wait_secs) enable=$(c usb_gadget_enable_wait_secs) legacy=$(c legacy) cwd=$(pwd)" >> /run/stub.calls; sleep 600'
 mkdir -p /run/aa-etc /run/data
 # flight recorder: a fake 'rootfs' MTD (plain file, mtd.sh's MTD_SYS/MTD_DEV) = squashfs header with
 # bytes_used 10326016 (the r3 image) + erased flash; FL_ERASE writes 0xff; the saver's clock runs 25x fast
@@ -95,7 +95,7 @@ while read -r l; do l=${l%"$cr"}; [ -z "$l" ] && break; case $l in [Cc]ontent-[L
     # a config.toml saved by the web UI before the USB/guard settings existed (none of them in it) and the
     # USB chunk switch at 4096: aa_conf adds our values and sets the switch's
     mkdir -p /run/persist/aa-etc
-    grep -vE '^[[:space:]]*(usb_gadget_(accessory_start_wait_secs|enable_wait_secs|write_transfer_bytes)|hfp_guard|bt_wrapup_in_background)[[:space:]]*=' \
+    grep -vE '^[[:space:]]*(usb_gadget_(accessory_start_wait_secs|enable_wait_secs|write_transfer_bytes)|bt_hfp_guard)[[:space:]]*=' \
         /usr/share/u2ac/aa-proxy-rs.config.toml > /run/persist/aa-etc/config.toml
     echo 4096 > /run/persist/u2ac-ffs-chunk
     { echo "=== metrics"; printf '# HELP u2ac_up up\n# TYPE u2ac_up gauge\nu2ac_up 1\n# TYPE u2ac_aa_event_seconds gauge\nu2ac_aa_event_seconds{event="proxying"} 23.3\n'
