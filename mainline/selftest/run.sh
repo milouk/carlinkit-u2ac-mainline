@@ -1,14 +1,18 @@
 #!/bin/sh
 # Emulated self-test of a built U2AC rootfs (no dongle): mainline/selftest/run.sh <rootfs.img> [initramfs-init]
 # Docker Desktop runs the armv7 image under qemu-user. Checks:
-#  1 every ELF in the image loads (no missing shared library)
+#  1 every ELF in the image loads (no missing shared library); 1b u2ac-certfetch runs and refuses a cert the
+#    pinned Google root did not sign, /etc/resolv.conf -> /run, board.env ROOTFS_DROP applied (depmod current)
 #  2 boot slots (common/shared/mtd.sh + the init's parse) under the RECOVERY busybox applets only, on a loop dev;
 #    persist load all or nothing (a save cut short by a power loss restores nothing), same applets
 #  3 web UI: busybox httpd + CGI, every endpoint, token auth, input validation, injection attempts
 #  4 u2ac-aa start dry run (stubbed hardware) in the car / car-after-NCM / computer-on-USB / dev-forced cases
 #  5 the boot's USB probe hook (rcS board_usb_probe) with a stand-in probe: car, computer, no host, late host,
 #    probe failure, dev mode (the real u2ac-usbprobe needs FunctionFS: tested on the dongle in RAM)
-#  6 the home upload (u2ac-home) on its own: queue, upload, marks, absent network, join timeout, server error
+#  6 the home upload (u2ac-home) on its own: queue, upload, marks, absent network, join timeout, server error,
+#    and the MITM car-side certificate check in its window (due rules, install, keep the old pair, refusals)
+#  4c/4d MITM paused for a rejected cert (and lifted for another), the certificate check opening the boot window
+#  7 u2ac-aa mitm-check: the car's verdict on our car-side cert from relay logs (pause, rollback, accept)
 set -u
 IMG=${1:?usage: run.sh rootfs.img [init]}
 D=$(cd "$(dirname "$0")" && pwd)
@@ -38,6 +42,32 @@ run_arm -v "$W:/w" "$TAG" /bin/sh -c 'cp /lib/baseline/mtd.sh /w/mtd.sh'
 out=$(run_arm -v "$W:/o:ro" "$TAG" /bin/sh /o/bins.sh 2>&1)
 n=$(echo "$out" | grep -c '^ok '); b=$(echo "$out" | grep '^BROKEN' || true)
 [ -z "$b" ] && [ "$n" -gt 10 ] && ok "binaries: $n ELF load" || bad "binaries: $b"
+
+# 1b the MITM certificate refresh's own pieces in the image, and what board.env ROOTFS_DROP left out. A throwaway
+# self-signed O=CarService cert (made here, never kept) must be refused: not signed by the pinned Google root
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$W/fake.key" -out "$W/fake.pem" -days 30 \
+  -subj "/C=US/ST=California/L=Mountain View/O=CarService" > /dev/null 2>&1 && chmod 644 "$W/fake.key" "$W/fake.pem"
+out=$(run_arm -v "$W:/o:ro" "$TAG" /bin/sh -c '
+  echo "cf: $(u2ac-certfetch verify /o/fake.pem /o/fake.key --now 1796100000 2>&1)"
+  echo "cfinfo: $(u2ac-certfetch info /o/fake.pem 2>&1 | cut -c1-9)"
+  for f in /usr/bin/hciconfig /usr/bin/hcitool /usr/sbin/wpa_cli /usr/sbin/bt-scan /usr/sbin/wifi-connect /usr/sbin/wifi-scan; do
+    [ -e $f ] && echo "left: $f"; done
+  echo "brcmfmac vendors: $(find /lib/modules -name "brcmfmac-*.ko" | sed "s#.*/##" | tr "\n" " ")"
+  echo "stale deps: $(cat /lib/modules/*/modules.dep | grep -c "brcmfmac-\(cyw\|bca\)")"
+  echo "empty dirs: $(find /lib/modules -type d -empty | wc -l)"
+  echo "upstream ref: $(ls /usr/share/u2ac/aa-proxy-rs.config.toml.upstream 2> /dev/null | wc -l)"' 2>&1)
+rm -f "$W/fake.key" "$W/fake.pem"
+echo "$out" | grep -q '^cf: fail not signed by the pinned Google Automotive Link root' && echo "$out" | grep -q '^cfinfo: notafter=' \
+  && ok "certfetch in the image: runs, refuses a cert the Google root did not sign" || bad "certfetch in the image: $out"
+# (from the image file: Docker mounts its own /etc/resolv.conf over the image's in every container)
+lk=$(docker run --rm -v "$(cd "$(dirname "$IMG")" && pwd):/in:ro" u2ac-build sh -c \
+  "unsquashfs -lls /in/$(basename "$IMG") etc/resolv.conf 2> /dev/null" | grep 'etc/resolv.conf')
+case $lk in *"etc/resolv.conf -> /run/resolv.conf") ok "resolv.conf -> /run/resolv.conf (the certificate check's DNS)" ;;
+  *) bad "resolv.conf link: ${lk:-not in the image}" ;; esac
+! echo "$out" | grep -q '^left:' && echo "$out" | grep -q '^brcmfmac vendors: brcmfmac-wcc.ko $' \
+  && echo "$out" | grep -q '^stale deps: 0$' && echo "$out" | grep -q '^empty dirs: 0$' && echo "$out" | grep -q '^upstream ref: 1$' \
+  && ok "ROOTFS_DROP: unused tools and other chips' brcmfmac modules gone, depmod current; wcc and the config reference kept" \
+  || bad "ROOTFS_DROP: $out"
 
 # 2
 out=$(run_arm --privileged -v "$W:/w" "$TAG" /bin/sh -c '
@@ -98,16 +128,23 @@ L="option mitm refused without keys"; EXP='keys are not installed'; chk -X POST 
 L="settings mitm keys missing"; EXP='"mitm_keys":false'; chk "$U/cgi-bin/settings"
 docker exec u2ac-selftest-web sh -c 'for k in hu_cert hu_key md_cert md_key; do echo "test $k" > /etc/aa-proxy-rs/$k.pem; done'
 # the other options: each key flips its flag (or config.toml line), settings reports it, unknown ones are refused
-for kv in guard:off flightlog:off led:off btbaud:slow btpatch:0092 usbchunk:512 sleep:off fastflash:off mitm:on dpi:130; do
+for kv in guard:off flightlog:off led:off btbaud:slow btpatch:0092 usbchunk:512 sleep:off fastflash:off mitm:on dpi:130 certauto:off; do
   L="option ${kv%%:*} ${kv#*:}"; EXP='"ok":true'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=${kv%%:*}&value=${kv#*:}" "$A"
 done
-docker exec u2ac-selftest-web sh -c 'cd /run/persist && test -e u2ac-hfp-guard-off && test -e u2ac-flightlog-off && test -e u2ac-led-off && test -e u2ac-bt-slowbaud && test -e u2ac-bt-0092 && test -e u2ac-sleep-off && test -e u2ac-qspi-normal && test "$(cat u2ac-ffs-chunk)" = 512 && test -e u2ac-mitm && test "$(cat u2ac-dpi)" = 130' \
+docker exec u2ac-selftest-web sh -c 'cd /run/persist && test -e u2ac-hfp-guard-off && test -e u2ac-flightlog-off && test -e u2ac-led-off && test -e u2ac-bt-slowbaud && test -e u2ac-bt-0092 && test -e u2ac-sleep-off && test -e u2ac-qspi-normal && test "$(cat u2ac-ffs-chunk)" = 512 && test -e u2ac-mitm && test "$(cat u2ac-dpi)" = 130 && test -e u2ac-certcheck-off' \
   && ok "web: options set their flags and the chunk size" || bad "web: option flags"
-L="settings options"; EXP='"opts":{"guard":"off","flightlog":"off","led":"off","btbaud":"slow","btpatch":"0092","usbchunk":512,"sleep":"off","fastflash":"off","mitm":"on","dpi":130},"mitm_keys":true'; chk "$U/cgi-bin/settings"
-for kv in guard:on flightlog:on led:on btbaud:fast btpatch:stock usbchunk:16384 sleep:on fastflash:on mitm:off dpi:0; do
+L="settings options"; EXP='"opts":{"guard":"off","flightlog":"off","led":"off","btbaud":"slow","btpatch":"0092","usbchunk":512,"sleep":"off","fastflash":"off","mitm":"on","dpi":130,"certauto":"off"},"mitm_keys":true'; chk "$U/cgi-bin/settings"
+for kv in guard:on flightlog:on led:on btbaud:fast btpatch:stock usbchunk:16384 sleep:on fastflash:on mitm:off dpi:0 certauto:on; do
   L="option back ${kv%%:*}"; EXP='"ok":true'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=${kv%%:*}&value=${kv#*:}" "$A"
 done
-L="settings options default"; EXP='"opts":{"guard":"on","flightlog":"on","led":"on","btbaud":"fast","btpatch":"stock","usbchunk":16384,"sleep":"on","fastflash":"on","mitm":"off","dpi":0}'; chk "$U/cgi-bin/settings"
+L="settings options default"; EXP='"opts":{"guard":"on","flightlog":"on","led":"on","btbaud":"fast","btpatch":"stock","usbchunk":16384,"sleep":"on","fastflash":"on","mitm":"off","dpi":0,"certauto":"on"}'; chk "$U/cgi-bin/settings"
+# the car-side certificate: settings reports the check's state and a pause; switching MITM on lifts the pause
+docker exec u2ac-selftest-web sh -c 'printf "last=1796100000 res=new after=1830000000 n=0\n" > /run/persist/u2ac-certcheck; echo ABC123 > /run/persist/u2ac-mitm-paused'
+L="settings cert"; EXP='"cert":{"serial":"","notafter":0,"last":1796100000,"result":"new","this_boot":"","paused":"ABC123"}'; chk "$U/cgi-bin/settings"
+L="option mitm on lifts a pause"; EXP='"ok":true'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=mitm&value=on" "$A"
+docker exec u2ac-selftest-web test ! -e /run/persist/u2ac-mitm-paused && ok "web: MITM on lifts a pause" || bad "web: MITM pause left"
+L="option mitm off again"; EXP='"ok":true'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=mitm&value=off" "$A"
+L="option bad certauto value refused"; EXP='"code":"input"'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=certauto&value=maybe" "$A"
 L="option voice refused (needs MITM)"; EXP='"code":"input"'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=voice&value=on" "$A"
 L="option unknown key refused"; EXP='"code":"input"'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=u2ac-dev&value=on" "$A"
 L="option bad value refused"; EXP='"code":"input"'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=usbchunk&value=999" "$A"
@@ -131,9 +168,12 @@ docker exec u2ac-selftest-web sh -c 'grep -qx "URL=http://192.168.1.11:9091/pg" 
   && ok "web: home address changed, key kept" || bad "web: home address change"
 L="home upload now"; EXP='"ok":true'; chk -X POST --data-binary "token=$T&confirm=yes&action=home-now" "$A"
 docker exec u2ac-selftest-web sh -c 'grep -q "u2ac-aa home-now" /run/stub.calls' && ok "web: upload now runs u2ac-aa home-now" || bad "web: upload now"
+L="certificate check now"; EXP='"ok":true'; chk -X POST --data-binary "token=$T&confirm=yes&action=cert-now" "$A"
+docker exec u2ac-selftest-web sh -c 'grep -q "u2ac-aa cert-now" /run/stub.calls' && ok "web: check now runs u2ac-aa cert-now" || bad "web: check now"
 L="home off"; EXP='Home upload off'; chk -X POST --data-binary "token=$T&confirm=yes&action=home-off" "$A"
 docker exec u2ac-selftest-web test ! -e /run/persist/u2ac-home.conf && ok "web: home off removes the settings" || bad "web: home off"
 L="home upload now refused when off"; EXP='"code":"input"'; chk -X POST --data-binary "token=$T&confirm=yes&action=home-now" "$A"
+L="certificate check refused without the home Wi-Fi"; EXP='"code":"input"'; chk -X POST --data-binary "token=$T&confirm=yes&action=cert-now" "$A"
 docker exec u2ac-selftest-web sh -c '[ ! -e /tmp/pwn ] && grep -q "^SSID=x;\$(touch /tmp/pwn)$" /run/persist/u2ac-wifi.conf' \
   && ok "web: injected text stored literally, never run" || bad "web: injection check"
 # with the hotspot password changed (the wifi test above), a new code goes to its first visitor again
@@ -256,6 +296,27 @@ echo "$out" | grep -q '^aa-proxy-rs xfer=4096+ guard=true+ start=90+ enable=30+ 
 echo "$out" | grep -q '^aa-proxy-rs .* mitm=true+ dpi=130+ ' && echo "$out" | grep -q 'MITM on (screen density 130' \
   && ok "relay MITM: keys in the saved config dir + switch on -> mitm, screen density 130" \
   || { bad "relay MITM with keys"; echo "$out" | grep '^aa-proxy-rs \|MITM'; }
+echo "$out" | grep -q 'cert check:' && bad "home upload at boot: a certificate check ran although none was due" \
+  || ok "home upload at boot: no certificate check when none is due (the 4 s window)"
+
+# 4c MITM paused by mitm_check: passthrough while the rejected car-side cert is installed; a different cert lifts it
+out=$(run_arm --privileged -v "$W:/o:ro" -e SCEN=car -e XSCEN=paused "$TAG" /bin/sh /o/dry.sh 2>&1)
+echo "$out" | grep -q '^aa-proxy-rs .* mitm=false+ dpi=130+ ' && echo "$out" | grep -q 'MITM paused: the car rejected the certificate' \
+  && echo "$out" | grep -q -- '--- mitm paused flag: [0-9a-f]\{16\}$' \
+  && ok "relay MITM paused for the rejected cert: passthrough, the pause kept" \
+  || { bad "relay MITM paused"; echo "$out" | grep '^aa-proxy-rs \|MITM\|paused'; }
+out=$(run_arm --privileged -v "$W:/o:ro" -e SCEN=car -e XSCEN=unpaused "$TAG" /bin/sh /o/dry.sh 2>&1)
+echo "$out" | grep -q '^aa-proxy-rs .* mitm=true+ dpi=130+ ' && echo "$out" | grep -q -- '--- mitm paused flag: none$' \
+  && ok "relay MITM: a pause for another cert is lifted" || { bad "relay MITM unpaused"; echo "$out" | grep '^aa-proxy-rs \|MITM\|paused'; }
+# 4d the car-side certificate check at a car start near home with nothing to upload: the window opens for it,
+# the newer cert is in before the hotspot starts and goes to flash
+out=$(run_arm --privileged -v "$W:/o:ro" -e SCEN=carhome -e XSCEN=cert "$TAG" /bin/sh /o/dry.sh 2>&1)
+echo "$out" | grep -q -- '--- cert: installed serial BB02 valid to 2027-12-28 (was AA01 to 2027-03-04)' \
+  && echo "$out" | grep -q -- '--- cert installed: 1830000000 BB02 prev=1804127344 AA01' \
+  && echo "$out" | grep -q -- '--- cert order: before-ap' && echo "$out" | grep -q -- '--- cert saved: yes' \
+  && echo "$out" | grep -q 'AP up' && ! echo "$out" | grep -q 'stopped at its' \
+  && ok "certificate check at boot: the window opens for it, newer cert in before the hotspot, saved" \
+  || { bad "certificate check at boot"; echo "$out" | grep -- '--- cert\|cert check\|home upload\|AP up'; }
 
 # 5 the boot's USB probe hook (board_usb_probe) with a stand-in probe: return code (1 = no NCM from rcS), the
 # verdict, how long rcS waits, the late-host path, the probe's MTP-stage identity
@@ -277,6 +338,11 @@ done
 out=$(run_arm -v "$W:/o:ro" "$TAG" /bin/sh /o/hometest.sh 2>&1)
 r=$(echo "$out" | grep -o 'home: pass=[0-9]* fail=[0-9]*')
 case $r in *" fail=0") ok "home upload: $r" ;; *) bad "home upload: $out" ;; esac
+
+# 7 the car's verdict on our MITM car-side certificate (u2ac-aa mitm-check on crafted relay logs)
+out=$(run_arm -v "$W:/o:ro" "$TAG" /bin/sh /o/mitmtest.sh 2>&1)
+r=$(echo "$out" | grep -o 'mitm: pass=[0-9]* fail=[0-9]*')
+case $r in *" fail=0") ok "MITM verdict: $r" ;; *) bad "MITM verdict: $out" ;; esac
 rm -rf "$W"
 echo "selftest: $FAIL failure(s)"
 exit $FAIL

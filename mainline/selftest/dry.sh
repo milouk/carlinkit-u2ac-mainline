@@ -102,12 +102,39 @@ while read -r l; do l=${l%"$cr"}; [ -z "$l" ] && break; case $l in [Cc]ontent-[L
     echo 4096 > /run/persist/u2ac-ffs-chunk
     for k in hu_cert hu_key md_cert md_key; do echo "test $k" > /run/persist/aa-etc/$k.pem; done
     : > /run/persist/u2ac-mitm; echo 130 > /run/persist/u2ac-dpi
-    { echo "=== metrics"; printf '# HELP u2ac_up up\n# TYPE u2ac_up gauge\nu2ac_up 1\n# TYPE u2ac_aa_event_seconds gauge\nu2ac_aa_event_seconds{event="proxying"} 23.3\n'
-      echo "=== usb:configured"; } | gzip -c > /tmp/g
-    l="U2AC-FLIGHTLOG 1 seq=7 up=86 why=session+60s bytes=$(wc -c < /tmp/g)"
-    { echo "$l"; head -c $((512 - ${#l} - 1)) /dev/zero; cat /tmp/g; } \
-        | dd of=$MTD_DEV/mtd3 bs=512 seek=$(((11927552 + 7 * 131072) / 512)) conv=notrunc 2> /dev/null
+    if [ "${XSCEN:-}" = cert ]; then
+        # XSCEN=cert: nothing to upload, but the car-side certificate check is due (no record yet): the window
+        # opens for it alone. A stub u2ac-certfetch serves a newer leaf (fake PEMs, "#NA <notafter> <serial>")
+        pem() { printf -- '-----BEGIN CERTIFICATE-----\n#NA %s %s\n-----END CERTIFICATE-----\n' "$1" "$2"; }
+        pem 1804127344 AA01 > /run/persist/aa-etc/md_cert.pem; echo "old key" > /run/persist/aa-etc/md_key.pem
+        mk /usr/sbin/u2ac-certfetch 'echo "u2ac-certfetch $1 ${2##*/}" >> /run/stub.calls
+case $1 in
+get) echo "date=1796100000"
+     case $2 in */certificate.pem) printf -- "-----BEGIN CERTIFICATE-----\n#NA 1830000000 BB02\n-----END CERTIFICATE-----\n" > "$3" ;; *) echo "new key" > "$3" ;; esac
+     echo "ok bytes=1" ;;
+verify) f=$2; set -- $(sed -n "s/^#NA //p" "$f" | head -n 1); echo "ok notafter=$1 serial=$2" ;;
+info) f=$2; set -- $(sed -n "s/^#NA //p" "$f" | head -n 1); [ -n "${1:-}" ] || exit 2; echo "notafter=$1 serial=$2 subject=O=CarService" ;;
+esac'
+    else
+        # plain carhome tests the upload: a check just done (not due), so the window stays the 4 s one
+        printf 'last=1796100000 res=ok after=1830000000 n=0\n' > /run/persist/u2ac-certcheck
+        { echo "=== metrics"; printf '# HELP u2ac_up up\n# TYPE u2ac_up gauge\nu2ac_up 1\n# TYPE u2ac_aa_event_seconds gauge\nu2ac_aa_event_seconds{event="proxying"} 23.3\n'
+          echo "=== usb:configured"; } | gzip -c > /tmp/g
+        l="U2AC-FLIGHTLOG 1 seq=7 up=86 why=session+60s bytes=$(wc -c < /tmp/g)"
+        { echo "$l"; head -c $((512 - ${#l} - 1)) /dev/zero; cat /tmp/g; } \
+            | dd of=$MTD_DEV/mtd3 bs=512 seek=$(((11927552 + 7 * 131072) / 512)) conv=notrunc 2> /dev/null
+    fi
 fi
+case ${XSCEN:-} in
+    paused | unpaused)
+        # MITM on with the four keys (stand-ins) and screen density 130, paused by mitm_check: for the installed
+        # car-side cert (paused: passthrough) or for another one (unpaused: the cert changed, the pause is lifted)
+        mkdir -p /run/persist/aa-etc
+        for k in hu_cert hu_key md_cert md_key; do echo "test $k" > /run/persist/aa-etc/$k.pem; done
+        : > /run/persist/u2ac-mitm; echo 130 > /run/persist/u2ac-dpi
+        if [ "$XSCEN" = paused ]; then md5sum < /run/persist/aa-etc/md_cert.pem | cut -c1-16 > /run/persist/u2ac-mitm-paused
+        else echo DEADBEEF00000000 > /run/persist/u2ac-mitm-paused; fi ;;
+esac
 # a save BEFORE state_restore (the radios failed at boot, then `u2ac-aa persist` / `dev on` by hand) must keep
 # the archived pairing, not mirror the (absent) live dirs over it
 u2ac-aa persist > /dev/null 2>&1
@@ -140,6 +167,7 @@ sz=$(wc -c < /run/log/big.log); last=$(tail -n 1 /run/log/big.log)
 [ "$sz" -le 262200 ] && [ "$last" = TAIL ] && echo "--- cap_logs ok ($sz B)" || echo "--- cap_logs BAD ($sz B, last=$last)"
 echo "--- state2=$(cat /sys/devices/system/cpu/cpu0/cpuidle/state2/disable)"
 echo "--- known_devices: $(tr '\n' ' ' < /run/aa-etc/known_devices 2> /dev/null)"
+case ${XSCEN:-} in paused | unpaused) echo "--- mitm paused flag: $(cat /run/persist/u2ac-mitm-paused 2> /dev/null || echo none)" ;; esac
 # flight recorder (car mode: aa-proxy-rs is ours): the 90 s trigger = tick 18 = ~4 s here
 # (waits for the slot, max 15 s: the fixed 5 s raced the slower emulated start once)
 case $SCEN in car | carncm) n=0; until [ -n "$(u2ac-aa flightlog 2> /dev/null | head -n 1)" ] || [ $n -ge 30 ]; do sleep 0.5; n=$((n + 1)); done ;; esac
@@ -157,6 +185,12 @@ if [ "$SCEN" = carhome ]; then
     echo "--- home order: $(awk '/home upload: sent/ { h = NR } /AP up/ { a = NR } END { print (h && a && h < a) ? "before-ap" : "WRONG" }' /run/log/u2ac-aa.log) $(awk '/^wpa_supplicant/ && !w { w = NR } /^hostapd -B/ && !hb { hb = NR } END { print (w && hb && w < hb) ? "wpa-then-hostapd" : "WRONG" }' /run/stub.calls)"
     echo "--- home server: $(tr '\n' ';' < /run/pgw.log)"
     echo "--- home mark: $(u2ac-aa flightlog 2> /dev/null | grep -o 'seq=8 .*')"
+    if [ "${XSCEN:-}" = cert ]; then
+        echo "--- cert: $(grep 'cert check:' /run/log/u2ac-aa.log | head -n 1 | sed 's/.*cert check: //')"
+        echo "--- cert installed: $(sed -n 's/^#NA //p' /run/aa-etc/md_cert.pem) prev=$(sed -n 's/^#NA //p' /run/aa-etc/md_cert.prev.pem 2> /dev/null)"
+        echo "--- cert order: $(awk '/cert check: installed/ { c = NR } /AP up/ { a = NR } END { print (c && a && c < a) ? "before-ap" : "WRONG" }' /run/log/u2ac-aa.log)"
+        echo "--- cert saved: $(awk '/^u2ac-certfetch verify/ { v = NR } /^persist save/ && v && NR > v { print "yes"; f = 1; exit } END { if (!f) print "no" }' /run/stub.calls)"
+    fi
 fi
 [ "$(head -c 11927552 $MTD_DEV/mtd3 | md5sum | cut -d' ' -f1)" = "$SQ0" ] && echo "--- squashfs region intact" \
     || echo "--- squashfs region CHANGED"

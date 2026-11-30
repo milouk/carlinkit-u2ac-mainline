@@ -127,8 +127,9 @@ aa-proxy-rs opens both TLS legs (it plays the car to the phone and the phone to 
 car's screen density (`dpi`) and, later, read the car's sensors (speed, GPS). It needs four keys that are not in
 the image (the rootfs patch is public): hu_cert/hu_key (shown to the phone) and md_cert/md_key (shown to the
 car), in /etc/aa-proxy-rs = /run/aa-etc, kept in /run/persist/aa-etc. They are in the PRIVATE repo only,
-mainline/keys/aa-proxy-rs/ (README.txt there: source, dates, install commands). md_cert expired 2022-08: other
-aa-proxy-rs users run it, the SYNC 3 is not confirmed yet.
+mainline/keys/aa-proxy-rs/ (README.txt there: source, dates, install commands). The SYNC 3 checks the date of
+md_cert: the old one (expired 2022-08) failed in the car on 2026-11-30 (both handshakes done, then silence).
+Since then md_cert is Google's current CarService cert (valid to 2027-03-04), and the dongle keeps it fresh.
 - aa_conf sets `mitm = true` only with the switch AND the four keys (switch on without keys: passthrough, logged).
   `dpi` from u2ac-dpi: 0 (the car's own), 120, 130, 140, 150. It applies at the relay start (a reboot).
 - add_vendor_channel and sdr_ui_override_* are off (MITM only: a companion-app channel, a file in persist).
@@ -144,6 +145,28 @@ aa-proxy-rs users run it, the SYNC 3 is not confirmed yet.
 - Cost: every byte both ways is decrypted and encrypted again on the one A7 core (no usable AES engine); the
   drive records' cpu field shows it. A failed TLS setup loses that session (aa-proxy-rs then stays in
   passthrough until it restarts).
+
+## Car-side certificate refresh and the MITM safety net (u2ac-home cert step, u2ac-aa mitm_check)
+- At a start near home (the home upload's Wi-Fi) a check is due about monthly (30 starts at home), at every
+  start within 60 days of the cert's end, every 5th start after a network error and every 10th after a bad
+  file. That start's window gets 8 s instead of 4 s (U2AC_HOME_CERT_S). Off: `: > /run/persist/u2ac-certcheck-off`
+  or the web switch "Keep the car-side certificate fresh". By hand: `u2ac-aa cert-now` or web "Check now" (the
+  hotspot stops for those seconds).
+- The step: DNS from the network's DHCP into /run/resolv.conf (the image links /etc/resolv.conf there),
+  u2ac-certfetch (mainline/certfetch, mbedTLS, trusts only its embedded web roots) gets certificate.pem from
+  iscle/android-auto-certificates (Google's CarService cert re-extracted from each Android Auto build, another
+  source can go in /run/persist/u2ac-cert.url) and compares its end date with ours. Only a newer one gets its key
+  fetched and the full check: chains to the pinned Google Automotive Link root, matches the key, valid by the
+  server's HTTP Date. Then the leaf and key replace md_cert/md_key, the old pair stays as md_*.prev.pem and
+  /run/persist goes to flash before any session. Measured on the unit 2026-11-30: 1.2 to 1.6 s for the step
+  (one HTTPS request when ours is the newest), the whole window 5.6 s with two log uploads.
+- State: /run/persist/u2ac-certcheck `last=EPOCH res=ok|new|bad|neterr after=EPOCH n=N`. `u2ac-aa status`
+  and the web MITM panel show the installed serial, its end, the last check and this boot's result.
+- Safety net (every saver tick while MITM is on and no session has lasted 60 s yet): a session the car ends
+  within 30 s of the car-side handshake with `read_input_data: timeout`, twice in a row, means the car rejects
+  our cert. A newly fetched one: back to md_*.prev.pem, its serial in u2ac-cert-rejected (never taken again).
+  Otherwise MITM pauses (u2ac-mitm-paused holds the serial): passthrough at once and at every start while that
+  cert is installed. A newer cert, or MITM switched off and on, tries again. `u2ac-aa mitm-check` runs one check.
 
 ## Flight recorder (car runs survive the ignition)
 Car mode writes the logs (u2ac-aa, aa-proxy-rs, bluetoothd, hostapd, dmesg, TCP/USB state) gzip'd into the last
