@@ -146,7 +146,7 @@ RB_TOP=/build/k7215 sh selftest/run.sh out-7.2.15/nousb/rootfs.img
 ```
 
 The prebuilt aa-proxy-rs is part of the patch. To rebuild it, run `aa-build/build.sh`. It builds a fixed commit of
-upstream's main branch with one small [patch](mainline/aa-build/patches), which upstream has since merged.
+upstream's main branch as is. Every fix it needed is merged upstream.
 
 ## Testing without a car
 

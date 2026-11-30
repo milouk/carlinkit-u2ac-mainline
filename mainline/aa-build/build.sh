@@ -1,10 +1,11 @@
 #!/bin/sh
-# mainline/aa-build/build.sh [aa-proxy-rs git ref, default 882191c = upstream main with all our PRs (#150-#152)]
-#   -> mainline/aa-build/out/aa-proxy-rs (static armv7 musl). patches/*.patch go on top: 0001 sets the USB waits
-#   before io_loop starts (upstream's first session used the default 8 s in direct TCP mode, carsim caught it).
+# mainline/aa-build/build.sh [aa-proxy-rs git ref, default 35a266d = upstream main with all our PRs]
+#   -> mainline/aa-build/out/aa-proxy-rs (static armv7 musl, rustls only). Upstream as is: our PRs #150-#152, the
+#   USB waits before io_loop (#155) and the optional openssl backend (#156) are all merged, so patches/ is empty.
+#   A patches/*.patch there would go on top (the build stops on one that fails).
 set -eu
 OPT=${OPT:-s}
-D=$(cd "$(dirname "$0")" && pwd); REF=${1:-882191cec17ba3e77a7d604d68374670c093c2c4}
+D=$(cd "$(dirname "$0")" && pwd); REF=${1:-35a266dd31d2b2085053963de4ec38cf7b8dd0fe}
 docker build -q -t u2ac-aa-build "$D" >/dev/null
 mkdir -p "$D/out" "$D/patches"
 docker run --rm -v u2ac-aa-src:/src -v u2ac-aa-cargo:/usr/local/cargo/registry -v "$D/out:/out" -v "$D/patches:/patches:ro" u2ac-aa-build sh -c "
@@ -13,8 +14,8 @@ docker run --rm -v u2ac-aa-src:/src -v u2ac-aa-cargo:/usr/local/cargo/registry -
   # clean tree at REF: checkout -f resets tracked files, clean removes files a previous build's patches
   # added (target/ is ignored, so it stays)
   cd /src/aa-proxy-rs && git fetch -q --tags origin && git checkout -q -f $REF && git clean -qfd && git log -1 --format='%h %cd %s'
-  # patch 0002 makes openssl an optional dep behind the openssl-backend feature; --no-default-features
-  # below drops it, so the rustls-only build never compiles or links openssl (no vendored build needed).
+  # openssl is an optional dep behind the default openssl-backend feature (upstream #156): --no-default-features
+  # below drops it, so this rustls-only build never compiles or links openssl (no vendored build needed).
   for p in /patches/*.patch; do [ -f \"\$p\" ] || continue; git apply \"\$p\" || { echo \"PATCH FAILED: \${p##*/}\"; exit 1; }; echo \"applied \${p##*/}\"; done
   # U2AC: rustls on ring only (ring is already linked); drops the aws-lc-rs backend (~MBs of C crypto)
   [ \"\${RUSTLS_RING:-1}\" = 1 ] && sed -i 's|^rustls = { version = \"0.23\" }|rustls = { version = \"0.23\", default-features = false, features = [\"ring\", \"std\", \"tls12\", \"logging\"] }|' Cargo.toml

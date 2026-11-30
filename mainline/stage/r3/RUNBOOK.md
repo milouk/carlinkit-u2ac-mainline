@@ -192,8 +192,8 @@ yet runs with these on the old config: `--env toml:usb_gadget_accessory_start_wa
 2026-11-29 carsim caught an upstream race in that rework: io_loop (its own runtime) computed the switch wait
 ~10 ms before tokio_main stored the configured waits, so in direct TCP mode (fakephone: io_loop waits for the
 car first) the first session got 8 s and was torn down mid-consent. In the car the phone's TCP comes first, so
-it never showed there. aa-build patch 0001 stores the waits in main() before both runtimes start; carsim
-passes with it (consent 15 s, bulk 2.72 MB/s).
+it never showed there. Our fix stores the waits in main() before both runtimes start (upstream 65b41ec, PR
+#155, merged 2026-11-30, first carried as aa-build patch 0001). carsim passes with it (consent 15 s, bulk 2.72 MB/s).
 
 ## Re-flash the rootfs later (from the r3 rootfs, dongle on the Mac)
 `flash-r3.sh to-recovery` (one recovery boot, writes a bootstate request), then `wait`, `check`,
