@@ -16,6 +16,10 @@ mkdir -p /run/persist /run/log /run/varlib /run/dropbear /fake
 mkdir -p /run/persist/bluetooth/38:BA:B0:AA:BB:CC/11:22:33:44:55:66
 printf '[General]\nName=Pixel\n\n[LinkKey]\nKey=00112233445566778899AABBCCDDEEFF\nType=4\n' \
     > /run/persist/bluetooth/38:BA:B0:AA:BB:CC/11:22:33:44:55:66/info
+# XSCEN=hidden: BlueZ's adapter settings as aa-proxy-rs's advertise left them: discoverable, no timeout (restored at
+# bluetoothd start). Own scenario: the reset at boot is one real change to save, which the idle-save count would see
+[ "${XSCEN:-}" = hidden ] && printf '[General]\nDiscoverable=true\nDiscoverableTimeout=0\nAlias=AutoKit\n' \
+    > /run/persist/bluetooth/38:BA:B0:AA:BB:CC/settings
 # fake sysfs
 mount -t tmpfs none /sys
 mkdir -p /sys/devices/system/cpu/cpu0/cpufreq /sys/devices/system/cpu/cpufreq/ondemand /sys/module/firmware_class/parameters /sys/class/net/usb0 /sys/class/bluetooth
@@ -126,6 +130,19 @@ esac'
     fi
 fi
 case ${XSCEN:-} in
+    capture | capturenoarea)
+        # XSCEN=capture: MITM on (stand-in keys) and the capture switch on at boot; the relay's saved service
+        # discovery response and a packet log as aa-proxy-rs writes them are there when the session goes live
+        mkdir -p /run/persist/aa-etc /run/data/aa-proxy-rs /run/log
+        for k in hu_cert hu_key md_cert md_key; do echo "test $k" > /run/persist/aa-etc/$k.pem; done
+        : > /run/persist/u2ac-mitm; echo 130 > /run/persist/u2ac-dpi; : > /run/persist/u2ac-capture
+        echo '{"headUnitName":"SYNC3","services":[{"id":1}]}' > /run/data/aa-proxy-rs/last-service-discovery-response.json
+        E=$(printf '\033')
+        { echo "1970-01-01, 00:00:30.100 ${E}[34m[INFO]${E}[0m message_id = 0006, Some(MESSAGE_SERVICE_DISCOVERY_RESPONSE), channel=0x00, service_kind=control"
+          echo "1970-01-01, 00:00:30.101 ${E}[34m[INFO]${E}[0m "; printf 'proto {\n  make: "Ford"\n}\n'
+          echo "1970-01-01, 00:00:31.000 ${E}[34m[INFO]${E}[0m message_id = 8001, Some(INPUT_MESSAGE_INPUT_REPORT), channel=0x05, service_kind=input_source"
+          echo "1970-01-01, 00:00:31.001 ${E}[34m[INFO]${E}[0m "; printf 'proto {\n  key_event {\n    keys {\n      keycode: 87\n    }\n  }\n}\n'
+        } > /run/log/aa-proxy-rs.log ;;
     paused | unpaused)
         # MITM on with the four keys (stand-ins) and screen density 130, paused by mitm_check: for the installed
         # car-side cert (paused: passthrough) or for another one (unpaused: the cert changed, the pause is lifted)
@@ -178,6 +195,7 @@ case $SCEN in car | carncm | carhome)
     n=0; until [ "$(u2ac-aa flightlog last 2> /dev/null | grep -c '^D1 ')" -ge 2 ] || [ $n -ge 40 ]; do sleep 0.5; n=$((n + 1)); done ;; esac
 echo "--- drive records: $(u2ac-aa flightlog last 2> /dev/null | grep -c '^D1 ') last=[$(u2ac-aa flightlog last 2> /dev/null | grep '^D1 ' | tail -n 1)]"
 echo "--- reset: $(cat /run/u2ac-reset 2> /dev/null) bootfails=$(cat /run/u2ac-bootfails 2> /dev/null)"
+echo "--- bt hidden: $(grep -h '^Discoverable=' /run/varlib/bluetooth/*/settings 2> /dev/null) advertise=$(sed -n 's/^[[:space:]]*advertise[[:space:]]*=[[:space:]]*\([a-z]*\).*/\1/p' /run/aa-etc/config.toml)"
 if [ "$SCEN" = carhome ]; then
     # sent at boot before the hotspot came up; the slot this boot writes (seq 8, 90 s in) carries the mark home=7
     n=0; until u2ac-aa flightlog 2> /dev/null | grep -q ' seq=8 ' || [ $n -ge 30 ]; do sleep 0.5; n=$((n + 1)); done
@@ -197,6 +215,8 @@ fi
 # the guard: a squashfs that reaches into the area -> no flight log at all
 printf '\000\000\300\000' | dd of=$MTD_DEV/mtd3 bs=1 seek=40 conv=notrunc 2> /dev/null
 echo "--- flightlog guard: $(u2ac-aa flightlog 2>&1 | head -n 1)"
+# the capture drive below gets the area back; capturenoarea keeps it unusable (nothing saved, the switch stays on)
+[ "${XSCEN:-}" = capture ] && printf '\000\220\235\000' | dd of=$MTD_DEV/mtd3 bs=1 seek=40 conv=notrunc 2> /dev/null
 L=/sys/class/leds/rgb:status; echo "--- led: color=$(cat $L/color 2>/dev/null) trigger=$(cat $L/trigger 2>/dev/null)"
 echo "--- ncm udc: [$(cat /sys/kernel/config/usb_gadget/baseline/UDC 2> /dev/null || echo none)] usbhost=$(cat /run/u2ac-usbhost)"
 # radio watch: hostapd and bluetoothd die, then brcmfmac re-creates wlan0 (new index): the saver loop brings
@@ -233,6 +253,16 @@ bt0=$(grep -c '^btmgmt -i hci0 power off' /run/stub.calls)
 # live = the light goes green (car_live); max 30 s
 L=/sys/class/leds/rgb:status; n=0; until [ "$(cat $L/color 2> /dev/null)" = 003b00 ] || [ $n -ge 60 ]; do sleep 0.5; n=$((n + 1)); done
 echo "--- sleep live light: $(cat $L/color 2> /dev/null)"
+if [ "${XSCEN:-}" = capture ] || [ "${XSCEN:-}" = capturenoarea ]; then
+    # the capture slot 120 s (24 ticks) into the live session, then the switch off and the slot recorded
+    n=0; until grep -qE 'capture: (saved|nothing saved)' /run/log/u2ac-aa.log || [ $n -ge 40 ]; do sleep 0.5; n=$((n + 1)); done
+    sleep 1
+    echo "--- capture slot: $(u2ac-aa flightlog 2> /dev/null | grep -o 'seq=[0-9]* up=[0-9]* why=capture')"
+    u2ac-aa capture show > /tmp/cap.txt 2>&1
+    echo "--- capture show: sdr=$(grep -c '"headUnitName":"SYNC3"' /tmp/cap.txt) make=$(grep -c '^  make: "Ford"' /tmp/cap.txt) key=$(grep -c 'keycode: 87' /tmp/cap.txt)"
+    echo "--- capture after: switch=$([ -e /run/persist/u2ac-capture ] && echo on || echo off) done=$(cut -d' ' -f1 /run/persist/u2ac-capture-done 2> /dev/null) marker=$([ -e /run/u2ac-capture-on ] && echo yes || echo no) saved=$(grep -c '^persist save' /run/stub.calls)"
+    grep 'capture:' /run/log/u2ac-aa.log
+fi
 kill $ncl $ncc 2> /dev/null; pkill -x nc 2> /dev/null
 echo suspended > /sys/class/udc/ci_hdrc.0/state
 n=0; until [ -e /run/u2ac-sleeping ] || [ $n -ge 40 ]; do sleep 0.5; n=$((n + 1)); done; sleep 1

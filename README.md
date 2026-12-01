@@ -68,6 +68,12 @@ Changing anything needs the dongle's access code. A computer on the USB port sho
 From there you can check status and logs, change the Wi-Fi name, password and channel width, manage paired phones,
 pick how it starts up, set up the home upload and switch features on or off.
 
+Once a phone is paired, the dongle stops showing up in other phones' Bluetooth lists. To add another phone, press
+Pair a new phone on the Settings tab and pair within 2 minutes.
+
+If you joined the dongle's Wi-Fi to open the settings page, turn off auto-connect for that network on the phone. A
+phone that joins it by itself can keep Android Auto from starting. The Settings tab warns you when it sees that.
+
 ## Extras
 
 ### Hands-free guard

@@ -169859,13 +169859,13 @@ index 0000000..8114b82
 \ No newline at end of file
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-aa b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-aa
 new file mode 100755
-index 0000000..2836192
+index 0000000..ea57c4e
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-aa
-@@ -0,0 +1,1140 @@
+@@ -0,0 +1,1319 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
-+# u2ac-aa start|stop|status|persist|aa-now|watch|home-now [all]|dev on|off|aa|flightlog [last|SEQ]  (Carlinkit U2AC, milouk 2026-11-26)
++# u2ac-aa start|stop|status|persist|aa-now|watch|home-now [all]|capture on|off|show|pair-window [S]|dev on|off|aa|flightlog [last|SEQ]  (Carlinkit U2AC, milouk 2026-11-26)
 +# Wireless Android Auto on mainline: BCM4358 Wi-Fi (brcmfmac) + BT (hci_bcm), a 5 GHz AP, DHCP, D-Bus,
 +# BlueZ and aa-proxy-rs (aa-proxy/aa-proxy-rs v1.3.0, FunctionFS AOA gadget toward the car).
 +#  - Calls / microphone: aa-proxy-rs only bootstraps over Bluetooth (AA Wireless RFCOMM + a log-only HSP
@@ -169897,6 +169897,11 @@ index 0000000..2836192
 +    [ -s /run/persist.sig ] || sig "$P" > /run/persist.sig
 +    mkdir -p /run/varlib/bluetooth /run/varlib/dbus /run/data/aa-proxy-rs /run/aa-etc /run/dbus /run/log
 +    [ -d "$P/bluetooth" ] && cp -a "$P/bluetooth/." /run/varlib/bluetooth/
++    # BlueZ restores "Discoverable" from its adapter settings at start (aa-proxy-rs's advertise stored true, with no
++    # timeout; seen on the unit 2026-12-01): hidden while a phone is paired (aa_conf), so off here, before bluetoothd
++    if [ ! -e "$P/u2ac-bt-visible" ] && bt_paired; then
++        sed -i 's/^Discoverable=true$/Discoverable=false/' /run/varlib/bluetooth/*/settings 2> /dev/null
++    fi
 +    [ -d "$P/aa-data" ] && cp -a "$P/aa-data/." /run/data/aa-proxy-rs/
 +    # /etc/aa-proxy-rs = /run/aa-etc: config.toml (web UI edits) + known_devices (the phones aa-proxy-rs
 +    # dials after a reboot; without it every car start waits passively for the phone)
@@ -170283,8 +170288,39 @@ index 0000000..2836192
 +        -e "s/^([[:space:]]*bt_hfp_guard[[:space:]]*=[[:space:]]*)(true|false)/\1$_g/" \
 +        -e "s/^([[:space:]]*mitm[[:space:]]*=[[:space:]]*)(true|false)/\1$_m/" \
 +        -e "s/^([[:space:]]*dpi[[:space:]]*=[[:space:]]*)[0-9]+/\1$_d/" "$_f"
-+    rm -f /run/u2ac-mitm-on /run/u2ac-mitm.rej /run/u2ac-mitm.off
++    # Bluetooth visibility: discoverable while no phone is paired (the first pairing), else only in a window the web
++    # page opens (u2ac-aa pair-window: the kernel ends it), or always with u2ac-bt-visible (web Troubleshooting).
++    # aa-proxy-rs's advertise = discoverable with no timeout; pairable stays on (a known phone may need to re-pair)
++    _v=false; { [ -e "$P/u2ac-bt-visible" ] || ! bt_paired; } && _v=true
++    # capture (u2ac-capture, one drive): what the car offers, from the relay's packet log (car-side packets as they
++    # arrive: control, sensors, input; pings left out) plus its saved service discovery response. Needs MITM
++    _x=false
++    if [ -e "$P/u2ac-capture" ]; then
++        if [ $_m = true ]; then _x=true; else say "capture: waiting for a start with MITM on"; fi
++    fi
++    _xs='""' _xk='""' _xe='""' _xp=2048
++    [ $_x = true ] && { _xs='"decrypted_input"'; _xk='"control,sensor_source,input_source"'; _xe='"0x000b,0x000c"'; _xp=64; }
++    # the companion app's two ways in (vendor channel, Bluetooth RFCOMM): never, we do not use the app. One sed
++    # script: the values carry no spaces, the line's comment stays
++    : > /run/aa-conf.sed
++    for _kv in add_vendor_channel=false enable_companion_bt=false advertise=$_v pkt_debug=$_x \
++        pkt_debug_filter_enabled=$_x pkt_debug_filter_stages=$_xs pkt_debug_filter_service_kinds=$_xk \
++        pkt_debug_filter_exclude_message_ids=$_xe pkt_debug_filter_max_payload_bytes=$_xp; do
++        grep -qE "^[[:space:]]*${_kv%%=*}[[:space:]]*=" "$_f" || echo "  ${_kv%%=*} = ${_kv#*=}" >> "$_f"
++        printf 's|^([[:space:]]*%s[[:space:]]*=[[:space:]]*)[^[:space:]#]*|\\1%s|\n' "${_kv%%=*}" "${_kv#*=}" >> /run/aa-conf.sed
++    done
++    sed -i -E -f /run/aa-conf.sed "$_f"; rm -f /run/aa-conf.sed
++    rm -f /run/u2ac-mitm-on /run/u2ac-mitm.rej /run/u2ac-mitm.off /run/u2ac-capture-on
 +    [ $_m = false ] || { : > /run/u2ac-mitm-on; say "MITM on (screen density $_d, 0 = the car's own)"; }
++    [ $_x = false ] || { : > /run/u2ac-capture-on; say "capture: recording what the car offers in this drive"; }
++    [ $_v = true ] || say "Bluetooth: hidden (a phone is paired; the web page opens a pairing window)"
++}
++# bt_paired: BlueZ holds a link key for at least one phone
++bt_paired() {
++    for _i in /run/varlib/bluetooth/*/??:??:??:??:??:??/info; do
++        [ -f "$_i" ] && grep -q '^\[LinkKey\]' "$_i" && return 0
++    done
++    return 1
 +}
 +
 +# mitm_check: the car's verdict on our car-side certificate, from the relay's log. Each saver tick while
@@ -170340,6 +170376,109 @@ index 0000000..2836192
 +    state_save force
 +    killall aa-proxy-rs 2> /dev/null
 +    return 0
++}
++
++# capture (one drive, u2ac-capture; aa_conf turns the relay's packet log on): 120 s into the drive's first live
++# session, capture_extract puts the car's service discovery response (aa-proxy-rs saves it as JSON, after our
++# changes: only the density differs) and a digest of the packet log into /run/u2ac-capture.txt, which goes into
++# that flight log slot (fl_bundle, why=capture). Digest: per kind of packet the first 2 of each shape (a sensor
++# batch's top-level fields), steering-wheel input up to 40, a count of all. Exit 1 = no service discovery yet.
++CAP_SDR=${CAP_SDR:-/run/data/aa-proxy-rs/last-service-discovery-response.json}
++capture_extract() {
++    {
++        echo "u2ac capture: up $(cut -d' ' -f1 /proc/uptime) s, screen density setting $(cat "$P/u2ac-dpi" 2> /dev/null || echo 0)"
++        echo "--- service discovery response (aa-proxy-rs JSON)"
++        head -c 49152 "$CAP_SDR" 2> /dev/null; echo
++        echo "--- packets from the car and the phone (relay packet log digest)"
++        awk '
++            function flush() {
++                if (key == "") return
++                k = key; if (kind != "input_source") k = k " [" shape "]"
++                n[k]++; tot[key]++
++                if (n[k] <= (kind == "input_source" ? 40 : 2) && out + length(rec) < 28672) { printf "%s", rec; out += length(rec) }
++                key = ""
++            }
++            { gsub(/\033\[[0-9;]*m/, "") }
++            # "message_id = 0006, Some(MESSAGE_SERVICE_DISCOVERY_RESPONSE), channel=0x00, service_kind=control"
++            /message_id = [0-9A-F]+, [^,]+, channel=0x[0-9a-f]+, service_kind=[a-z_]+/ {
++                flush(); s = $0; sub(/.*message_id = /, "", s)
++                split(s, f, ", "); kind = f[4]; sub(/.*=/, "", kind); nm = f[2]; gsub(/^Some\(|\)$/, "", nm)
++                key = kind "/" nm; shape = ""
++                t = $0; sub(/^[0-9-]+, /, "", t); sub(/ .*/, "", t)
++                rec = t " message_id = " s "\n"; next
++            }
++            # another log line ends the packet, except the empty one the decoded block ("proto {" ...) follows
++            /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9], / {
++                r = $0; sub(/^[0-9-]+, [0-9:.]+ +\[[A-Z]+\] */, "", r)
++                if (r !~ /^[ \t]*$/) flush()
++                next
++            }
++            # the phone sends its app icons (escaped PNG) in its discovery request: noise
++            key != "" && /^  [a-z_]*icon: "/ { next }
++            key != "" {
++                if ($0 ~ /^  [a-z_]+( \{|:)/) { fld = $1; sub(/:$/, "", fld); if (index(" " shape " ", " " fld " ") == 0) shape = shape (shape == "" ? "" : " ") fld }
++                if (length(rec) < 4096) rec = rec $0 "\n"
++            }
++            END { flush(); print "--- counts"; for (x in tot) print tot[x], x }' /run/log/aa-proxy-rs.log 2> /dev/null | head -c 32768
++    } > /run/u2ac-capture.txt
++    [ -s "$CAP_SDR" ]
++}
++# capture_done SEQ: the capture is in flight log slot SEQ: the switch goes off (to flash now, even in the session:
++# else the next drive records again), the web page shows where it is
++capture_done() {
++    rm -f "$P/u2ac-capture" /run/u2ac-capture-on
++    echo "$1 $(cut -d. -f1 /proc/uptime) $(cat /run/u2ac-clock 2> /dev/null || echo x)" > "$P/u2ac-capture-done"
++    say "capture: saved in flight log seq $1 (u2ac-aa capture show)"
++    state_save force
++}
++
++# wifi_autojoin: a phone that joins the hotspot by itself (the network saved on it, e.g. after opening the web page
++# over it) competes with the network Android Auto asks for (aa-proxy-rs #153: failed starts). A station that opened
++# no Android Auto session (5288), web page (80) or ssh (22) within 60 s of joining = an auto-join: logged, counted
++# in /run/persist/u2ac-autojoin ("COUNT EPOCH|x"), shown on the web page until dismissed. Every 30 s, car mode.
++AJ=/run/u2ac-aj AJ_ARP=${AJ_ARP:-/proc/net/arp} AJ_TCP=${AJ_TCP:-/proc/net/tcp}
++wifi_autojoin() {
++    mkdir -p $AJ
++    _lf=/run/log/hostapd.log
++    _sz=$(wc -c < "$_lf" 2> /dev/null); _sz=${_sz:-0}
++    _off=$(cat $AJ/off 2> /dev/null); _off=${_off:-0}
++    # cut by cap_logs, or emptied for a new hostapd: carry on from its new end (re-reading would count old joins)
++    [ "$_sz" -lt "$_off" ] && { _off=$_sz; echo "$_sz" > $AJ/off; }
++    _up=${AJ_UP:-$(cut -d. -f1 /proc/uptime)}
++    if [ "$_sz" != "$_off" ]; then
++        tail -c +$((_off + 1)) "$_lf" 2> /dev/null | awk -v up="$_up" '
++            { for (i = 1; i < NF; i++) if ($i == "AP-STA-CONNECTED") print tolower($(i + 1)), up }' >> $AJ/pend
++        echo "$_sz" > $AJ/off
++    fi
++    [ -s $AJ/pend ] || return 0
++    # its address (ARP) -> used = any TCP entry, TIME_WAIT too, from that address to one of our three ports
++    awk -v up="$_up" '
++        FILENAME == ARGV[1] { if (FNR > 1) { split($1, o, "."); ip[tolower($4)] = sprintf("%02X%02X%02X%02X", o[4], o[3], o[2], o[1]) }; next }
++        FILENAME == ARGV[2] { if (FNR > 1) { split($2, l, ":"); split($3, r, ":"); if (l[2] == "14A8" || l[2] == "0050" || l[2] == "0016") used[r[1]] = 1 }; next }
++        { m = $1; if (m in ip && ip[m] in used) next
++          if (up - $2 >= 60) print "J", m; else print "P", m, $2 }' "$AJ_ARP" "$AJ_TCP" $AJ/pend > $AJ/new 2> /dev/null
++    sed -n 's/^P //p' $AJ/new > $AJ/pend
++    for _m in $(sed -n 's/^J //p' $AJ/new); do
++        _n=0; read -r _n _ < "$P/u2ac-autojoin" 2> /dev/null; _n=$((${_n:-0} + 1))
++        _ck=$(cat /run/u2ac-clock 2> /dev/null); case $_ck in '' | *[!0-9]*) _t=x ;; *) _t=$((_up + _ck)) ;; esac
++        echo "$_n $_t" > "$P/u2ac-autojoin"
++        say "wifi: a phone (..${_m#??:??:??:}) joined the hotspot and used nothing for 60 s: the network is probably saved on it with auto-connect ($_n so far)"
++    done
++    rm -f $AJ/new
++}
++
++# pair_window SECONDS: the dongle discoverable for SECONDS (the kernel ends it), for a new phone to pair
++pair_window() {
++    pgrep -x bluetoothd > /dev/null || { echo "Bluetooth is not running"; return 1; }
++    rm -f /run/btmgmt.pw; mkfifo /run/btmgmt.pw && exec 9<> /run/btmgmt.pw
++    timeout 3 btmgmt -i hci0 discov yes "$1" <&9 > /run/btmgmt.out 2>&1; _r=$?
++    exec 9<&-; rm -f /run/btmgmt.pw
++    # (say to the log only: stdout is the one-line answer the web page shows)
++    if [ $_r = 0 ] && ! grep -qiE 'fail|error|invalid' /run/btmgmt.out; then
++        say "Bluetooth: visible for $1 s (pairing window)" > /dev/null; echo "visible for $1 s"
++    else say "Bluetooth: pairing window FAILED ($(tr '\n' ' ' < /run/btmgmt.out))" > /dev/null; echo "could not make it visible"; _r=1; fi
++    rm -f /run/btmgmt.out
++    return $_r
 +}
 +
 +# aa-proxy-rs supervised: restarted if it dies, protected from the OOM killer, slight CPU priority
@@ -170619,6 +170758,8 @@ index 0000000..2836192
 +    echo "=== status"; "$0" status 2>&1
 +    # the health numbers (Prometheus text) of this moment: what the home upload reads from the slots later
 +    echo "=== metrics"; u2ac-metrics 2>&1
++    # a capture drive's record (capture_extract, at most ~80 KB of text): before the logs that get shortened to fit
++    [ "${fl_why:-}" = capture ] && [ -s /run/u2ac-capture.txt ] && { echo "=== capture"; cat /run/u2ac-capture.txt; }
 +    echo "=== usb:$(cat /sys/class/udc/*/state 2> /dev/null) gadget $(cat /sys/kernel/config/usb_gadget/*/idProduct 2> /dev/null | tr '\n' ' ')"
 +    echo "=== tcp"; cat /proc/net/tcp 2> /dev/null
 +    echo "=== stations"; iw dev wlan0 station dump 2> /dev/null | grep -E 'Station|signal:|connected time|rx bitrate'
@@ -170629,9 +170770,9 @@ index 0000000..2836192
 +    echo "=== hostapd.log"; tail -c 16384 /run/log/hostapd.log 2> /dev/null
 +    echo "=== dmesg"; dmesg 2> /dev/null | tail -c 49152
 +}
-+fl_write() { # WHY
-+    [ -e "$P/u2ac-flightlog-off" ] && return 0
-+    [ "${FL_N:-0}" -ge 40 ] && return 0
++fl_write() { # WHY; exit 0 only when the slot was written (FL_N=99 below means "stop recording", not a write)
++    [ -e "$P/u2ac-flightlog-off" ] && return 1
++    [ "${FL_N:-0}" -ge 40 ] && return 1
 +    fl_dev || { say "flight log: no safe area in the rootfs MTD, not recording"; FL_N=99; return 1; }
 +    [ -n "${FL_SEQ:-}" ] || FL_SEQ=$(fl_lastseq)
 +    FL_SEQ=$((FL_SEQ + 1)); _off=$((FL_OFF + (FL_SEQ % 8) * FL_SLOT))
@@ -170658,8 +170799,9 @@ index 0000000..2836192
 +    then FL_N=$((${FL_N:-0} + 1)); say "flight log: seq $FL_SEQ ($1) recorded"
 +        # this boot's drive records go into the (erased) second half of its first slot (dr_rec)
 +        [ -n "${DR_OFF:-}" ] || { DR_OFF=$((_off + FL_SLOT / 2)); DR_N=0; }
-+    else say "flight log: write of seq $FL_SEQ FAILED"; fi
-+    rm -f /run/fl.slot
++        rm -f /run/fl.slot; return 0
++    fi
++    say "flight log: write of seq $FL_SEQ FAILED"; rm -f /run/fl.slot; return 1
 +}
 +# dr_rec: one drive record. The drive's state so far as one 256-byte line, every minute (every 5 min after two
 +# hours), in the second half of this boot's first slot: fl_write erased it with the slot and fills only the first
@@ -170885,15 +171027,24 @@ index 0000000..2836192
 +            [ -e /run/u2ac-mitm-on ] && mitm_check
 +            [ $((k % 6)) = 0 ] && { state_save; cap_logs; }
 +            if [ -s /run/aa-proxy-rs.pid ]; then
++                # a phone that joins the hotspot by itself (its saved network), every 30 s
++                [ $((k % 6)) = 3 ] && wifi_autojoin
 +                if [ $st = live ]; then
-+                    [ $live = 0 ] && { live=1; fl_at=$((k + 12)); fl_why=session+60s; }
++                    # a capture drive: its slot 120 s in (time to press the steering-wheel buttons, parked)
++                    [ $live = 0 ] && { live=1; fl_at=$((k + 12)); fl_why=session+60s
++                        [ -e /run/u2ac-capture-on ] && { fl_at=$((k + 24)); fl_why=capture; }; }
 +                elif [ $live = 1 ]; then live=0; fl_at=$((k + 1)); fl_why=session-end
 +                elif [ $((k % 24)) = 0 ]; then
 +                    _s=$(wc -c < /run/log/aa-proxy-rs.log 2> /dev/null)
 +                    [ "${_s:-0}" != "${fl_sz:-0}" ] && { fl_at=$k; fl_why=periodic; }
 +                fi
 +                if [ "$fl_at" = "$k" ]; then
-+                    fl_write "${fl_why:-start+90s}"; fl_sz=$(wc -c < /run/log/aa-proxy-rs.log 2> /dev/null)
++                    cx=1; [ "${fl_why:-}" = capture ] && { capture_extract; cx=$?; }
++                    fw=0; fl_write "${fl_why:-start+90s}" || fw=1; fl_sz=$(wc -c < /run/log/aa-proxy-rs.log 2> /dev/null)
++                    if [ "${fl_why:-}" = capture ]; then
++                        if [ $cx = 0 ] && [ $fw = 0 ]; then capture_done "$FL_SEQ"
++                        else say "capture: nothing saved this drive (no service discovery from the car, or no flight log), on for the next one"; fi
++                    fi
 +                fi
 +                # the drive record (dr_rec): every 12 ticks = 60 s, every 60 = 5 min after 120 records
 +                [ $st = live ] && dr_lt=$((dr_lt + 1))
@@ -170949,6 +171100,12 @@ index 0000000..2836192
 +        if [ ! -e "$P/u2ac-mitm" ]; then echo "MITM: off"
 +        elif [ -s "$P/u2ac-mitm-paused" ]; then echo "MITM: paused (the car rejected the certificate $(cat "$P/u2ac-mitm-paused"))"
 +        else echo "MITM: on (screen density $(cat "$P/u2ac-dpi" 2> /dev/null || echo 0))"; fi
++        if [ -e "$P/u2ac-capture" ]; then echo "capture: on for the next drive with MITM$([ -e /run/u2ac-capture-on ] && echo ', recording in this one')"
++        elif [ -s "$P/u2ac-capture-done" ]; then echo "capture: last one in flight log seq $(cut -d' ' -f1 "$P/u2ac-capture-done") (u2ac-aa capture show)"; fi
++        if [ -e "$P/u2ac-bt-visible" ]; then echo "Bluetooth: always visible (setting)"
++        elif bt_paired; then echo "Bluetooth: hidden, a phone is paired (the web page opens a pairing window)"
++        else echo "Bluetooth: visible, no phone paired yet"; fi
++        [ -s "$P/u2ac-autojoin" ] && echo "phone auto-joins of the hotspot: $(cut -d' ' -f1 "$P/u2ac-autojoin") (the network is saved on a phone, see the web page)"
 +        u2ac-home status 2> /dev/null
 +        ;;
 +    home-now)
@@ -170991,6 +171148,28 @@ index 0000000..2836192
 +        exit $hrc
 +        ;;
 +    mitm-check) mitm_check ;;
++    capture)
++        case ${2:-} in
++            on) : > "$P/u2ac-capture" && state_save force && echo "capture on: the next drive with MITM records what the car offers" ;;
++            off) rm -f "$P/u2ac-capture" && state_save force && echo "capture off" ;;
++            show)
++                # the newest flight log slot written by a capture drive, its capture section
++                fl_dev || { echo "flight log: no area" >&2; exit 1; }
++                _cs=; _i=0
++                while [ $_i -lt 8 ]; do
++                    _h=$(fl_hdr $_i); _q=$(fl_field "$_h" seq)
++                    [ "$(fl_field "$_h" why)" = capture ] && { [ -z "$_cs" ] || [ "$_q" -gt "$_cs" ]; } && _cs=$_q
++                    _i=$((_i + 1))
++                done
++                [ -n "$_cs" ] || { echo "no capture in the flight log" >&2; exit 1; }
++                flightlog "$_cs" | awk '/^=== capture$/ { p = 1; next } p && /^=== / { exit } p' ;;
++            *) echo "usage: u2ac-aa capture on|off|show" >&2; exit 2 ;;
++        esac
++        ;;
++    capture-extract) capture_extract; _r=$?; cat /run/u2ac-capture.txt; exit $_r ;;
++    autojoin-check) wifi_autojoin ;;
++    pair-window) _s=${2:-120}; case $_s in [1-9] | [1-9][0-9] | [1-2][0-9][0-9] | 300) ;; *) _s=120 ;; esac; pair_window "$_s" ;;
++    conf) aa_conf ;;
 +    sleep-now) mkdir -p "$WI"; car_sleep "by hand (u2ac-aa sleep-now)"; echo "sleeping: radios off, the USB port waits for a host" ;;
 +    watch) mkdir -p "$WI"; [ -s "$WI/wlan.host" ] || watch_init; radio_watch && echo "radios ok" || { echo "a radio is down (see $LOG)"; exit 1; } ;;
 +    dev)
@@ -171001,7 +171180,7 @@ index 0000000..2836192
 +            *) echo "usage: u2ac-aa dev on|off|aa" >&2; exit 2 ;;
 +        esac
 +        ;;
-+    *) echo "usage: u2ac-aa start|stop|status|persist|aa-now|watch|sleep-now|home-now [all]|cert-now|mitm-check|dev on|off|aa|flightlog [last|SEQ]" >&2; exit 2 ;;
++    *) echo "usage: u2ac-aa start|stop|status|persist|aa-now|watch|sleep-now|home-now [all]|cert-now|mitm-check|capture on|off|show|pair-window [SECONDS]|dev on|off|aa|flightlog [last|SEQ]" >&2; exit 2 ;;
 +esac
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-certfetch b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-certfetch
 new file mode 100755
@@ -174751,7 +174930,7 @@ index 0000000..e81b495
 +</busconfig>
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/aa-proxy-rs.config.toml b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/aa-proxy-rs.config.toml
 new file mode 100644
-index 0000000..9bdc7db
+index 0000000..4472606
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/aa-proxy-rs.config.toml
 @@ -0,0 +1,184 @@
@@ -174767,10 +174946,10 @@ index 0000000..9bdc7db
 +  kernel_module_path = "/data/aa-proxy-rs/firmware"
 +  wlan_subnet = "10.0.0"
 +  external_antenna = false
-+  enable_companion_bt = true
++  enable_companion_bt = false   # U2AC: the companion app's Bluetooth way in, we do not use the app (u2ac-aa keeps it off)
 +  companion_bt_auth_required = true
 +  companion_bt_auth_token = ""
-+  advertise = true
++  advertise = true   # U2AC: u2ac-aa sets it at every start: true while no phone is paired (or u2ac-bt-visible)
 +  btalias = "AutoKit"
 +  connect = "00:00:00:00:00:00"
 +  bt_timeout_secs = 120
@@ -175633,10 +175812,10 @@ index 0000000..b43d213
 +opt lease 86400
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/README.md b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/README.md
 new file mode 100644
-index 0000000..3ee411a
+index 0000000..5b8a83d
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/README.md
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,113 @@
 +# U2AC web UI
 +
 +A status and settings page for the dongle: one static `index.html` (inline CSS/JS, no external
@@ -175682,11 +175861,13 @@ index 0000000..3ee411a
 +| `wifi` | `ssid`, `psk`, `alias` (each optional, empty keeps the current value) | Rewrites the first `  ssid = "…"`, `  wpa_passphrase = "…"` and `  btalias = "…"` lines of `/etc/aa-proxy-rs/config.toml`, writes `/run/persist/u2ac-wifi.conf`, then `u2ac-aa persist`. Applies after a reboot. |
 +| `forget` | `dev=AA:BB:CC:DD:EE:FF` or `dev=all` | `btmgmt -i hci0 unpair`, removes the device directory (and its `cache/` entry), then `u2ac-aa persist`. |
 +| `mode` | `to=auto`, `maintenance` or `aa` | `u2ac-aa dev off`, `dev on` or `dev aa` (from the next boot). |
-+| `opt` | `key`, `value` (only these pairs) | `guard` on/off (hands-free guard, flag `u2ac-hfp-guard-off`), `flightlog` on/off (`u2ac-flightlog-off`, at once), `sleep` on/off (car-off sleep, `u2ac-sleep-off`, at once), `fastflash` on/off (NOR at 49.5 MHz during the boot, `u2ac-qspi-normal`), `led` on/off (`u2ac-led-off`, at once), `btbaud` fast/slow (`u2ac-bt-slowbaud`), `btpatch` stock/0092 (`u2ac-bt-0092`), `usbchunk` 512/1024/2048/4096/8192/16384 (`u2ac-ffs-chunk`, 16384 = default = no file). Then `u2ac-aa persist`. |
++| `opt` | `key`, `value` (only these pairs) | `guard` on/off (hands-free guard, flag `u2ac-hfp-guard-off`), `flightlog` on/off (`u2ac-flightlog-off`, at once), `sleep` on/off (car-off sleep, `u2ac-sleep-off`, at once), `fastflash` on/off (NOR at 49.5 MHz during the boot, `u2ac-qspi-normal`), `led` on/off (`u2ac-led-off`, at once), `btbaud` fast/slow (`u2ac-bt-slowbaud`), `btpatch` stock/0092 (`u2ac-bt-0092`), `usbchunk` 512/1024/2048/4096/8192/16384 (`u2ac-ffs-chunk`, 16384 = default = no file), `capture` on/off (the next drive with MITM records what the car offers, `u2ac-capture`), `btvisible` on/off (discoverable over Bluetooth always, `u2ac-bt-visible`). Then `u2ac-aa persist`. |
 +| `width` | `to=40` or `80` | Creates or removes `/run/persist/u2ac-wifi-80`, then `u2ac-aa persist`. The hotspot runs at 80 MHz from the next boot only when the firmware offers VHT80 on channel 36. 40 MHz is the default. |
 +| `home` | `ssid`, `psk`, `url` (`psk` may stay empty when the name is unchanged) | Home upload settings: `wpa_passphrase` turns the password (given on its stdin) into the WPA2 key, and `/run/persist/u2ac-home.conf` gets `SSID=`, `PMK=` (that key, never the password) and `URL=http://A.B.C.D:PORT[/path]`, then `u2ac-aa persist`. Port 9091 when none is given. |
 +| `home-off` | | Removes the home upload settings and what it learned (`u2ac-home.freq`, `u2ac-home.sent`), then `u2ac-aa persist`. |
 +| `home-now` | | `u2ac-aa home-now`: an upload now. The hotspot stops for the few seconds Wi-Fi is a client of the home network. |
++| `pair` | | `u2ac-aa pair-window 120`: the dongle discoverable over Bluetooth for 2 minutes, for a new phone. |
++| `autojoin-clear` | | Removes `/run/persist/u2ac-autojoin` (the "a phone joined the hotspot by itself" warning), then `u2ac-aa persist`. |
 +| `aa-now` | | `u2ac-aa aa-now`. |
 +| `reboot` | | `u2ac-aa persist`, then `reboot` 1 s after the reply. |
 +| `recovery` | | Same with `reboot-recovery` (only if it is on PATH). |
@@ -175960,10 +176141,10 @@ index 0000000..b88e822
 +}' "$V"
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/action b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/action
 new file mode 100755
-index 0000000..e778ad8
+index 0000000..c0f48e0
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/action
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,286 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# POST /cgi-bin/action (application/x-www-form-urlencoded), fields:
@@ -175976,7 +176157,10 @@ index 0000000..e778ad8
 +#                                  psk may stay empty when the name is unchanged; only the derived key is kept)
 +#   home-off | home-now
 +#   cert-now                      (the MITM car-side certificate check, over the home upload's Wi-Fi)
-+#   opt       key= value=         (the options, e.g. mitm=on|off, dpi=0|120..150, certauto=on|off)
++#   pair                          (the dongle discoverable over Bluetooth for 2 minutes, for a new phone)
++#   autojoin-clear                (dismiss the "a phone joined the hotspot by itself" warning)
++#   opt       key= value=         (the options, e.g. mitm=on|off, dpi=0|120..150, certauto=on|off, capture=on|off,
++#                                  btvisible=on|off)
 +#   aa-now | reboot | recovery
 +# -> {"ok":true,"msg":"...","reboot":bool} or {"ok":false,"error":"...","code":"token|input|..."}
 +_d=${0%/*}; [ "$_d" = "$0" ] && _d=.
@@ -176144,6 +176328,11 @@ index 0000000..e778ad8
 +        mitm:off) optflag u2ac-mitm clear; rm -f "$P/u2ac-mitm-paused"; M="MITM mode off (passthrough)." ;;
 +        certauto:on) optflag u2ac-certcheck-off clear; M="Automatic certificate check on."; WHEN=now ;;
 +        certauto:off) optflag u2ac-certcheck-off set; M="Automatic certificate check off."; WHEN=now ;;
++        # read at the relay's start (u2ac-aa aa_conf): the next car start
++        capture:on) optflag u2ac-capture set; M="The next drive with MITM records what the car offers."; WHEN=now ;;
++        capture:off) optflag u2ac-capture clear; M="Capture off."; WHEN=now ;;
++        btvisible:on) optflag u2ac-bt-visible set; M="Always visible over Bluetooth." ;;
++        btvisible:off) optflag u2ac-bt-visible clear; M="Visible over Bluetooth only while no phone is paired, or in a pairing window." ;;
 +        dpi:0) optflag u2ac-dpi clear; M="The car's own screen density." ;;
 +        dpi:120 | dpi:130 | dpi:140 | dpi:150)
 +            (umask 077; printf '%s\n' "$V" > "$P/u2ac-dpi") || fail "could not change the setting" persist
@@ -176208,6 +176397,18 @@ index 0000000..e778ad8
 +    _m=$(printf '%s\n' "$OUT" | tail -n 1)
 +    [ $_rc = 0 ] && ok "Certificate check: $_m."
 +    fail "certificate check: ${_m:-no answer}" upload
++    ;;
++pair)
++    # a pairing window: the dongle discoverable for 2 minutes (u2ac-aa pair-window; the kernel ends it)
++    run ${TO:+timeout 10} u2ac-aa pair-window 120 || fail "could not make the dongle visible: ${OUT:-no answer}" service
++    weblog "pairing window"
++    ok "The dongle is visible for 2 minutes. Pair it now from the new phone's Bluetooth settings."
++    ;;
++autojoin-clear)
++    rm -f "$P/u2ac-autojoin" || fail "could not change the setting" persist
++    weblog "auto-join warning dismissed"
++    run u2ac-aa persist || fail "dismissed for this boot, but writing the persistent store failed" persist
++    ok "Warning dismissed."
 +    ;;
 +aa-now)
 +    run u2ac-aa aa-now || fail "could not start Android Auto" service
@@ -176286,10 +176487,10 @@ index 0000000..51ed059
 +exec u2ac-metrics
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/settings b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/settings
 new file mode 100755
-index 0000000..7bd4dce
+index 0000000..63e3558
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/settings
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,101 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# GET /cgi-bin/settings -> current Wi-Fi name and channel width, Bluetooth name, paired phones, mode, what a reboot would
@@ -176352,6 +176553,14 @@ index 0000000..7bd4dce
 +case $CEND in '' | *[!0-9]*) CEND=0 ;; esac; case $CLAST in '' | *[!0-9]*) CLAST=0 ;; esac
 +[ -s "$R/run/u2ac-home/certresult" ] && CBOOT=$(head -n 1 "$R/run/u2ac-home/certresult" | cut -d' ' -f2-)
 +[ -s "$P/u2ac-mitm-paused" ] && CPAUSE=$(head -c 64 "$P/u2ac-mitm-paused" | tr -cd '0-9A-Fa-f')
++# capture of what the car offers (u2ac-aa capture): on for the next drive, the flight log slot of the last one
++OX=off; [ -e "$P/u2ac-capture" ] && OX=on
++XSEQ=null; [ -s "$P/u2ac-capture-done" ] && XSEQ=$(cut -d' ' -f1 "$P/u2ac-capture-done" | tr -cd '0-9')
++[ -n "$XSEQ" ] || XSEQ=null
++# Bluetooth always visible (else only while no phone is paired, or in a pairing window); phone auto-joins seen
++OV=off; [ -e "$P/u2ac-bt-visible" ] && OV=on
++AJN=0 AJT=0; [ -s "$P/u2ac-autojoin" ] && read -r AJN AJT < "$P/u2ac-autojoin"
++case $AJN in '' | *[!0-9]*) AJN=0 ;; esac; case $AJT in '' | *[!0-9]*) AJT=0 ;; esac
 +
 +# home upload (u2ac-home): the network name, the server and this boot's outcome; never the key
 +HSET=false HSSID= HURL= HLAST=
@@ -176359,8 +176568,9 @@ index 0000000..7bd4dce
 +[ -s "$R/run/u2ac-home/result" ] && HLAST=$(head -n 1 "$R/run/u2ac-home/result" | cut -d' ' -f4-)
 +
 +hdr
-+printf '{"ok":true,"opts":{"guard":"%s","flightlog":"%s","led":"%s","btbaud":"%s","btpatch":"%s","usbchunk":%s,"sleep":"%s","fastflash":"%s","mitm":"%s","dpi":%s,"certauto":"%s"},"mitm_keys":%s,' \
-+    "$OG" "$OF" "$OL" "$OB" "$OP" "$OU" "$OS" "$OQ" "$OM" "$OD" "$OC" "$MK"
++printf '{"ok":true,"opts":{"guard":"%s","flightlog":"%s","led":"%s","btbaud":"%s","btpatch":"%s","usbchunk":%s,"sleep":"%s","fastflash":"%s","mitm":"%s","dpi":%s,"certauto":"%s","capture":"%s","btvisible":"%s"},"mitm_keys":%s,' \
++    "$OG" "$OF" "$OL" "$OB" "$OP" "$OU" "$OS" "$OQ" "$OM" "$OD" "$OC" "$OX" "$OV" "$MK"
++printf '"capture_seq":%s,"autojoin":{"count":%s,"last":%s},' "$XSEQ" "$AJN" "$AJT"
 +printf '"cert":{"serial":%s,"notafter":%s,"last":%s,"result":%s,"this_boot":%s,"paused":%s},' \
 +    "$(jstr "$CSER")" "$CEND" "$CLAST" "$(jstr "$CRES")" "$(jstr "$CBOOT")" "$(jstr "$CPAUSE")"
 +printf '"home":{"set":%s,"ssid":%s,"url":%s,"last":%s},' "$HSET" "$(jstr "$HSSID")" "$(jstr "$HURL")" "$(jstr "$HLAST")"
@@ -176576,10 +176786,10 @@ index 0000000..4d93e02
 +fi
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/index.html b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/index.html
 new file mode 100644
-index 0000000..5c2afce
+index 0000000..138fc72
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/index.html
-@@ -0,0 +1,567 @@
+@@ -0,0 +1,583 @@
 +<!doctype html>
 +<html lang="en">
 +<head>
@@ -176727,6 +176937,7 @@ index 0000000..5c2afce
 +
 +<section id="t-set" hidden>
 +  <div class="banner" id="pend" hidden><span>Saved changes apply after a reboot.</span><button class="btn" data-do="reboot">Reboot now</button></div>
++  <div class="banner" id="aj" hidden><span id="aj-t"></span><button class="btn" type="button" id="b-aj">Dismiss</button></div>
 +
 +  <h2>Access</h2>
 +  <div class="panel" id="acc"></div>
@@ -176764,6 +176975,8 @@ index 0000000..5c2afce
 +    <label class="opt"><input type="checkbox" data-key="certauto" data-on="on" data-off="off" data-when="now"><b>Keep the car-side certificate fresh</b><span class="sub">The car checks the date of this certificate. At a start near home, about once a month and daily near its end, the dongle fetches the newest one over the home upload's Wi-Fi and takes it only when it checks out and lasts longer. If the car rejects a new one, the dongle goes back to the old one.</span></label>
 +    <p class="sub" id="cert-info"></p>
 +    <div class="btns"><button class="btn" type="button" id="b-cnow" hidden>Check now</button></div>
++    <label class="opt"><input type="checkbox" data-key="capture" data-on="on" data-off="off" data-when="at the next car start"><b>Record what the car offers (one drive)</b><span class="sub">On the next drive with MITM mode, the dongle records which sensors, steering-wheel buttons and screen settings the car offers Android Auto, and saves it in the flight recorder. Once Android Auto is on the screen, while still parked, press each steering-wheel button once within 2 minutes. It switches itself off after that drive.</span></label>
++    <p class="sub" id="cap-info"></p>
 +  </div>
 +  <form class="panel" id="f-dpi">
 +    <label class="opt"><input type="radio" name="d" value="0"><b>The car's own density (default)</b><span class="sub">What the car asks for.</span></label>
@@ -176797,6 +177010,7 @@ index 0000000..5c2afce
 +    <label class="opt"><input type="checkbox" data-key="btbaud" data-on="slow" data-off="fast" data-when="after a reboot"><b>Slow Bluetooth start</b><span class="sub">Loads the Bluetooth firmware at 115200 baud like the stock firmware. Only if Bluetooth does not come up.</span></label>
 +    <label class="opt"><input type="checkbox" data-key="btpatch" data-on="0092" data-off="stock" data-when="after a reboot"><b>Newer Bluetooth patch</b><span class="sub">Patch 0092 instead of the stock 0082. Experimental.</span></label>
 +    <label class="opt"><input type="checkbox" data-key="fastflash" data-on="on" data-off="off" data-when="after a reboot"><b>Fast flash reads at boot</b><span class="sub">The flash chip at 49.5 MHz instead of 24.75 MHz while the dongle starts (back to normal after). Turn off if the dongle ever fails to start.</span></label>
++    <label class="opt"><input type="checkbox" data-key="btvisible" data-on="on" data-off="off" data-when="after a reboot"><b>Always visible over Bluetooth</b><span class="sub">Normally the dongle shows up in other phones' Bluetooth lists only while no phone is paired, or for 2 minutes after Pair a new phone. Turn this on if a phone has trouble finding it.</span></label>
 +  </div>
 +
 +  <h2>Paired phones</h2>
@@ -177020,6 +177234,11 @@ index 0000000..5c2afce
 +      (ce.last ? " Last check " + day(ce.last) + " (" + ce.result + ")." : "") + (ce.this_boot ? " This boot: " + ce.this_boot + "." : "") +
 +      (ce.paused ? " MITM is paused because the car rejected this certificate. Switch MITM off and on to try it again." : "");
 +    $("#b-cnow").hidden = !(h.set && c.mitm_keys);
++    $("#cap-info").textContent = o.capture === "on" ? "On for the next drive with MITM mode." + (c.mitm_keys && o.mitm === "on" ? "" : " MITM mode is off, so nothing is recorded yet.") :
++      c.capture_seq ? "The last recording is in flight recorder entry " + c.capture_seq + "." : "";
++    const aj = c.autojoin || {};
++    $("#aj").hidden = !aj.count;
++    $("#aj-t").textContent = aj.count ? "A phone joined the dongle's Wi-Fi by itself and did not start Android Auto (" + aj.count + (aj.count > 1 ? " times" : " time") + (aj.last ? ", last " + day(aj.last) : "") + "). This network is probably saved on that phone with auto-connect, which can make Android Auto fail to start. On the phone, open the Wi-Fi settings, select " + (c.wifi.live_ssid || c.wifi.ssid || "the dongle's network") + " and turn off auto-connect, or forget it." : "";
 +    const d = $("#devs"); d.replaceChildren();
 +    if (!c.paired.length) d.append(el("div", "empty", "No phone is paired. Pair one from the phone's Bluetooth settings: it lists the dongle as " + (c.bt.alias || "its Bluetooth name") + "."));
 +    for (const p of c.paired) {
@@ -177027,7 +177246,13 @@ index 0000000..5c2afce
 +      const b = el("button", "btn dng", "Forget"); b.onclick = () => act({action: "forget", dev: p.addr}, "Forget " + (p.name || p.addr) + "?", "The phone has to pair again before Android Auto starts wirelessly.", "Forget", true);
 +      r.append(t, b); d.append(r);
 +    }
-+    if (c.paired.length > 1) { const r = el("div", "btns"), b = el("button", "btn dng", "Forget all phones"); b.onclick = () => act({action: "forget", dev: "all"}, "Forget all " + c.paired.length + " phones?", "Every phone has to pair again.", "Forget all", true); r.append(b); d.append(r); }
++    if (c.paired.length) {
++      const r = el("div", "btns"), pb = el("button", "btn", "Pair a new phone");
++      pb.onclick = () => act({action: "pair"}, "Pair a new phone?", "The dongle becomes visible over Bluetooth for 2 minutes. Pair it from the new phone's Bluetooth settings: it is listed as " + (c.bt.alias || "its Bluetooth name") + ".", "Make visible");
++      r.append(pb);
++      if (c.paired.length > 1) { const b = el("button", "btn dng", "Forget all phones"); b.onclick = () => act({action: "forget", dev: "all"}, "Forget all " + c.paired.length + " phones?", "Every phone has to pair again.", "Forget all", true); r.append(b); }
++      d.append(r);
++    }
 +  }).catch(() => toast("Could not read the settings. Check the connection to the dongle.", true));
 +}
 +async function act(params, title, text, ok, danger){
@@ -177075,6 +177300,7 @@ index 0000000..5c2afce
 +};
 +$("#b-hnow").onclick = () => act({action: "home-now"}, "Upload now?", "The hotspot stops for a few seconds while the dongle joins your home network. A connected phone reconnects by itself.", "Upload");
 +$("#b-cnow").onclick = () => act({action: "cert-now"}, "Check for a newer certificate now?", "The hotspot stops for a few seconds while the dongle joins your home Wi-Fi. A connected phone reconnects by itself.", "Check");
++$("#b-aj").onclick = () => act({action: "autojoin-clear"}, "Dismiss this warning?", "It comes back if a phone joins by itself again.", "Dismiss");
 +$("#b-hoff").onclick = () => act({action: "home-off"}, "Turn off the home upload?", "The dongle forgets the home network and stops uploading.", "Turn off", true);
 +$("#f-width").onsubmit = e => {
 +  e.preventDefault();

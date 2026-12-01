@@ -48,6 +48,8 @@ Wi-Fi/Bluetooth names, paired phones and startup mode.
   drops/re-powers USB in a loop (VAG reports, aa-proxy-rs #131/#144): `echo 512 > /run/persist/u2ac-ffs-chunk`.
   u2ac-aa's aa_conf writes it into aa-proxy-rs's `usb_gadget_write_transfer_bytes` at every relay start.
 - `u2ac-mitm` / `u2ac-dpi` (120..150): MITM mode and the screen density, see "MITM mode" below (needs the keys).
+- `u2ac-capture`: the next drive with MITM records what the car offers, then switches itself off (see "Capture" below).
+- `u2ac-bt-visible`: discoverable over Bluetooth always (default: only while no phone is paired, or in a pairing window).
 - `audio_max_unacked` (the "voice commands drop words" tweak) only acts with `mitm = true`. Our build runs aa-proxy-rs
   in passthrough (no head-unit certificates), so it is a no-op here and is not offered in the web UI.
   Confirm `iw reg get` shows GR. Never let aa-proxy-rs generate hostapd.conf (its template has TKIP = 54 Mbps cap).
@@ -167,6 +169,31 @@ Since then md_cert is Google's current CarService cert (valid to 2027-03-04), an
   our cert. A newly fetched one: back to md_*.prev.pem, its serial in u2ac-cert-rejected (never taken again).
   Otherwise MITM pauses (u2ac-mitm-paused holds the serial): passthrough at once and at every start while that
   cert is installed. A newer cert, or MITM switched off and on, tries again. `u2ac-aa mitm-check` runs one check.
+
+## Capture, Bluetooth visibility, hotspot auto-joins (u2ac-aa aa_conf, capture_extract, pair_window, wifi_autojoin)
+- Capture (web "Record what the car offers", `u2ac-aa capture on|off|show`, flag u2ac-capture): at the next relay
+  start with MITM, aa_conf turns aa-proxy-rs's packet log on (`pkt_debug`, filtered to decrypted input of the control,
+  sensor_source and input_source channels, pings 0x000b/0x000c out, payload dumps 64 B, hexdump off). 120 s into the
+  first live session (instead of 60 s) the flight log slot is written with why=capture and a `=== capture` section:
+  aa-proxy-rs's saved service discovery response (`/data/aa-proxy-rs/last-service-discovery-response.json`, after our
+  changes, so only the density is ours) plus a digest of the packet log (per kind the first 2 of each shape, 40
+  steering-wheel inputs, counts). Then the flag goes (state_save force, once, in the session) and
+  /run/persist/u2ac-capture-done records the slot. In the car: once Android Auto is up, parked, press each
+  steering-wheel button once within 2 minutes. Read it with `u2ac-aa capture show`. No MITM = nothing recorded, the
+  flag waits.
+- Bluetooth visibility: aa_conf sets `advertise` (discoverable, no timeout) only while no phone has a link key, or with
+  u2ac-bt-visible. Otherwise the web page's "Pair a new phone" runs `u2ac-aa pair-window 120` = `btmgmt discov yes
+  120` (the kernel ends it). Pairable stays on as aa-proxy-rs sets it, so a known phone can still re-pair
+  (JustWorksRepairing), and a device that already knows the address could pair too. BlueZ stores `Discoverable` in
+  its adapter `settings` and restores it at start (advertise had stored true, seen 2026-12-01): state_restore sets it
+  false before bluetoothd starts while the dongle should be hidden. Tested on the unit: DHU runs with advertise
+  false (the Pixel reconnects as a known phone), `btmgmt discov yes 20` on and off by itself.
+- The companion app's two ways in stay off: `add_vendor_channel = false` and `enable_companion_bt = false`, enforced by
+  aa_conf at every start (a config.toml saved before they existed gets them).
+- Hotspot auto-join (aa-proxy-rs #153): every 30 s in car mode, wifi_autojoin reads new AP-STA-CONNECTED lines from
+  hostapd.log. A station whose address (ARP) has no TCP entry to 5288, 80 or 22 within 60 s = the network saved on a
+  phone with auto-connect: logged, counted in /run/persist/u2ac-autojoin ("COUNT EPOCH|x"), shown as a banner on the
+  Settings tab until dismissed.
 
 ## Flight recorder (car runs survive the ignition)
 Car mode writes the logs (u2ac-aa, aa-proxy-rs, bluetoothd, hostapd, dmesg, TCP/USB state) gzip'd into the last
@@ -316,6 +343,9 @@ dry run (car / computer / dev). Must end `selftest: 0 failure(s)`.
   for a computer. The next power cycle boots the rootfs again (the visit resets the count). Any boot that gets
   past rcS resets the count, so it takes 3 consecutive cut-short boots. Fixing it = the recovery init, i.e. a
   kernel flash.
+- A phone that hangs up right at the start of a session (it waited ~10 s for a slow car side: DHU run 2026-12-01)
+  leaves aa-proxy-rs at 100% of the core until its 15 s read timeout, then the next session starts normally
+  (upstream behaviour, also with the flashed build).
 - A FROZEN aa-proxy-rs (runtime stuck in the kernel, never seen in testing) is only logged by its watchdog
   ("tokio runtime has not ticked"), not killed. The supervisor restarts it only when it exits.
 - Power cut during a persist write loses the archive (pairings): writes happen only when something changed

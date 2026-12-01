@@ -13,6 +13,8 @@
 #    and the MITM car-side certificate check in its window (due rules, install, keep the old pair, refusals)
 #  4c/4d MITM paused for a rejected cert (and lifted for another), the certificate check opening the boot window
 #  7 u2ac-aa mitm-check: the car's verdict on our car-side cert from relay logs (pause, rollback, accept)
+#  8 relay settings aa_conf writes (companion off, Bluetooth visibility, capture), the capture digest, hotspot
+#    auto-joins, the pairing window
 set -u
 IMG=${1:?usage: run.sh rootfs.img [init]}
 D=$(cd "$(dirname "$0")" && pwd)
@@ -128,16 +130,16 @@ L="option mitm refused without keys"; EXP='keys are not installed'; chk -X POST 
 L="settings mitm keys missing"; EXP='"mitm_keys":false'; chk "$U/cgi-bin/settings"
 docker exec u2ac-selftest-web sh -c 'for k in hu_cert hu_key md_cert md_key; do echo "test $k" > /etc/aa-proxy-rs/$k.pem; done'
 # the other options: each key flips its flag (or config.toml line), settings reports it, unknown ones are refused
-for kv in guard:off flightlog:off led:off btbaud:slow btpatch:0092 usbchunk:512 sleep:off fastflash:off mitm:on dpi:130 certauto:off; do
+for kv in guard:off flightlog:off led:off btbaud:slow btpatch:0092 usbchunk:512 sleep:off fastflash:off mitm:on dpi:130 certauto:off capture:on btvisible:on; do
   L="option ${kv%%:*} ${kv#*:}"; EXP='"ok":true'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=${kv%%:*}&value=${kv#*:}" "$A"
 done
-docker exec u2ac-selftest-web sh -c 'cd /run/persist && test -e u2ac-hfp-guard-off && test -e u2ac-flightlog-off && test -e u2ac-led-off && test -e u2ac-bt-slowbaud && test -e u2ac-bt-0092 && test -e u2ac-sleep-off && test -e u2ac-qspi-normal && test "$(cat u2ac-ffs-chunk)" = 512 && test -e u2ac-mitm && test "$(cat u2ac-dpi)" = 130 && test -e u2ac-certcheck-off' \
+docker exec u2ac-selftest-web sh -c 'cd /run/persist && test -e u2ac-hfp-guard-off && test -e u2ac-flightlog-off && test -e u2ac-led-off && test -e u2ac-bt-slowbaud && test -e u2ac-bt-0092 && test -e u2ac-sleep-off && test -e u2ac-qspi-normal && test "$(cat u2ac-ffs-chunk)" = 512 && test -e u2ac-mitm && test "$(cat u2ac-dpi)" = 130 && test -e u2ac-certcheck-off && test -e u2ac-capture && test -e u2ac-bt-visible' \
   && ok "web: options set their flags and the chunk size" || bad "web: option flags"
-L="settings options"; EXP='"opts":{"guard":"off","flightlog":"off","led":"off","btbaud":"slow","btpatch":"0092","usbchunk":512,"sleep":"off","fastflash":"off","mitm":"on","dpi":130,"certauto":"off"},"mitm_keys":true'; chk "$U/cgi-bin/settings"
-for kv in guard:on flightlog:on led:on btbaud:fast btpatch:stock usbchunk:16384 sleep:on fastflash:on mitm:off dpi:0 certauto:on; do
+L="settings options"; EXP='"opts":{"guard":"off","flightlog":"off","led":"off","btbaud":"slow","btpatch":"0092","usbchunk":512,"sleep":"off","fastflash":"off","mitm":"on","dpi":130,"certauto":"off","capture":"on","btvisible":"on"},"mitm_keys":true'; chk "$U/cgi-bin/settings"
+for kv in guard:on flightlog:on led:on btbaud:fast btpatch:stock usbchunk:16384 sleep:on fastflash:on mitm:off dpi:0 certauto:on capture:off btvisible:off; do
   L="option back ${kv%%:*}"; EXP='"ok":true'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=${kv%%:*}&value=${kv#*:}" "$A"
 done
-L="settings options default"; EXP='"opts":{"guard":"on","flightlog":"on","led":"on","btbaud":"fast","btpatch":"stock","usbchunk":16384,"sleep":"on","fastflash":"on","mitm":"off","dpi":0,"certauto":"on"}'; chk "$U/cgi-bin/settings"
+L="settings options default"; EXP='"opts":{"guard":"on","flightlog":"on","led":"on","btbaud":"fast","btpatch":"stock","usbchunk":16384,"sleep":"on","fastflash":"on","mitm":"off","dpi":0,"certauto":"on","capture":"off","btvisible":"off"}'; chk "$U/cgi-bin/settings"
 # the car-side certificate: settings reports the check's state and a pause; switching MITM on lifts the pause
 docker exec u2ac-selftest-web sh -c 'printf "last=1796100000 res=new after=1830000000 n=0\n" > /run/persist/u2ac-certcheck; echo ABC123 > /run/persist/u2ac-mitm-paused'
 L="settings cert"; EXP='"cert":{"serial":"","notafter":0,"last":1796100000,"result":"new","this_boot":"","paused":"ABC123"}'; chk "$U/cgi-bin/settings"
@@ -149,6 +151,15 @@ L="option voice refused (needs MITM)"; EXP='"code":"input"'; chk -X POST --data-
 L="option unknown key refused"; EXP='"code":"input"'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=u2ac-dev&value=on" "$A"
 L="option bad value refused"; EXP='"code":"input"'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=usbchunk&value=999" "$A"
 L="option bad screen density refused"; EXP='"code":"input"'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=dpi&value=999" "$A"
+L="option bad capture value refused"; EXP='"code":"input"'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=capture&value=always" "$A"
+# a pairing window (u2ac-aa pair-window), the last capture's slot and the phone auto-join warning (and dismissing it)
+L="pairing window"; EXP='visible for 2 minutes'; chk -X POST --data-binary "token=$T&confirm=yes&action=pair" "$A"
+docker exec u2ac-selftest-web sh -c 'grep -q "u2ac-aa pair-window 120" /run/stub.calls' && ok "web: pairing window runs u2ac-aa pair-window 120" || bad "web: pairing window"
+docker exec u2ac-selftest-web sh -c 'echo "3 1796100000" > /run/persist/u2ac-autojoin; echo "7 400 x" > /run/persist/u2ac-capture-done'
+L="settings capture slot and auto-joins"; EXP='"capture_seq":7,"autojoin":{"count":3,"last":1796100000}'; chk "$U/cgi-bin/settings"
+L="auto-join warning dismissed"; EXP='Warning dismissed'; chk -X POST --data-binary "token=$T&confirm=yes&action=autojoin-clear" "$A"
+docker exec u2ac-selftest-web test ! -e /run/persist/u2ac-autojoin && ok "web: dismissing removes the auto-join count" || bad "web: auto-join count left"
+L="settings no auto-joins"; EXP='"autojoin":{"count":0,"last":0}'; chk "$U/cgi-bin/settings"
 L="logs flight"; EXP='"src":"flight"'; chk "$U/cgi-bin/logs?n=20&src=flight"
 L="metrics (no token)"; EXP='u2ac_up 1'; chk "$U/cgi-bin/metrics"
 curl -s -D - -o /dev/null "$U/cgi-bin/metrics" | grep -qi '^content-type: text/plain; version=0.0.4' && ok "web: metrics content type" || bad "web: metrics content type"
@@ -308,6 +319,25 @@ echo "$out" | grep -q '^aa-proxy-rs .* mitm=false+ dpi=130+ ' && echo "$out" | g
 out=$(run_arm --privileged -v "$W:/o:ro" -e SCEN=car -e XSCEN=unpaused "$TAG" /bin/sh /o/dry.sh 2>&1)
 echo "$out" | grep -q '^aa-proxy-rs .* mitm=true+ dpi=130+ ' && echo "$out" | grep -q -- '--- mitm paused flag: none$' \
   && ok "relay MITM: a pause for another cert is lifted" || { bad "relay MITM unpaused"; echo "$out" | grep '^aa-proxy-rs \|MITM\|paused'; }
+# 4f a paired phone = hidden over Bluetooth: BlueZ's restored "Discoverable=true" off before bluetoothd, relay advertise off
+out=$(run_arm --privileged -v "$W:/o:ro" -e SCEN=car -e XSCEN=hidden "$TAG" /bin/sh /o/dry.sh 2>&1)
+echo "$out" | grep -q -- '--- bt hidden: Discoverable=false advertise=false' \
+  && ok "paired phone: hidden over Bluetooth at boot (BlueZ settings and relay)" || { bad "hidden over Bluetooth"; echo "$out" | grep -- '--- bt hidden'; }
+# 4e capture: MITM and the capture switch on at boot, a live session: the relay gets the packet log settings, the
+# slot 120 s in carries the capture section (capture show), then the switch is off and the slot recorded
+out=$(run_arm --privileged -v "$W:/o:ro" -e SCEN=car -e XSCEN=capture "$TAG" /bin/sh /o/dry.sh 2>&1)
+echo "$out" | grep -q '^aa-proxy-rs .* mitm=true+ dpi=130+ ' && echo "$out" | grep -q 'capture: recording what the car offers' \
+  && echo "$out" | grep -q -- '--- capture slot: seq=[0-9]* up=[0-9]* why=capture' \
+  && echo "$out" | grep -q -- '--- capture show: sdr=1 make=1 key=1' \
+  && echo "$out" | grep -q -- '--- capture after: switch=off done=[0-9][0-9]* marker=no saved=[1-9]' \
+  && ok "capture drive: packet log on, the slot 120 s into the session has the capture, then the switch is off" \
+  || { bad "capture drive"; echo "$out" | grep -- '--- capture\|capture:\|^aa-proxy-rs '; }
+# the same with no usable flight log area: nothing saved, the switch stays on for the next drive
+out=$(run_arm --privileged -v "$W:/o:ro" -e SCEN=car -e XSCEN=capturenoarea "$TAG" /bin/sh /o/dry.sh 2>&1)
+echo "$out" | grep -q 'capture: nothing saved this drive' && ! echo "$out" | grep -q 'capture: saved' \
+  && echo "$out" | grep -q -- '--- capture after: switch=on done= marker=yes' \
+  && ok "capture drive without a flight log area: nothing claimed, the switch stays on" \
+  || { bad "capture drive without a flight log area"; echo "$out" | grep -- '--- capture\|capture:'; }
 # 4d the car-side certificate check at a car start near home with nothing to upload: the window opens for it,
 # the newer cert is in before the hotspot starts and goes to flash
 out=$(run_arm --privileged -v "$W:/o:ro" -e SCEN=carhome -e XSCEN=cert "$TAG" /bin/sh /o/dry.sh 2>&1)
@@ -343,6 +373,11 @@ case $r in *" fail=0") ok "home upload: $r" ;; *) bad "home upload: $out" ;; esa
 out=$(run_arm -v "$W:/o:ro" "$TAG" /bin/sh /o/mitmtest.sh 2>&1)
 r=$(echo "$out" | grep -o 'mitm: pass=[0-9]* fail=[0-9]*')
 case $r in *" fail=0") ok "MITM verdict: $r" ;; *) bad "MITM verdict: $out" ;; esac
+
+# 8 relay settings (companion off, Bluetooth visibility, capture), the capture digest, hotspot auto-joins, pairing window
+out=$(run_arm -v "$W:/o:ro" "$TAG" /bin/sh /o/featuretest.sh 2>&1)
+r=$(echo "$out" | grep -o 'feature: pass=[0-9]* fail=[0-9]*')
+case $r in *" fail=0") ok "features: $r" ;; *) bad "features: $out" ;; esac
 rm -rf "$W"
 echo "selftest: $FAIL failure(s)"
 exit $FAIL
