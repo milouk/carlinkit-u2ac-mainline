@@ -25,6 +25,11 @@ I use it every day in a Ford with SYNC 3, with a Pixel 9 on Android 17. It's als
 >   different chips. Check yours first.
 > * A mistake while flashing can leave the dongle dead until you rewrite its flash chip with a clip.
 
+<p align="center">
+  <img src="docs/img/u2ac-board.jpg" alt="A U2AC opened up: the circuit board in its black case, board marking A15 V06.2, with the Macronix 25L12835F flash chip on the left" width="300"><br>
+  <sub>The unit this runs on, opened up (board A15 V06.2, its unit label blacked out).</sub>
+</p>
+
 ## What you get
 
 * Android Auto comes up by itself when you start the car. The dongle calls every paired phone at start.
