@@ -107,10 +107,16 @@ or passwords in them.
 ### MITM mode
 
 Normally the dongle passes the encrypted Android Auto stream between your car and phone without being able to read
-it. MITM mode lets it open the stream, for example to fit more on the car screen by lowering its density (DPI). It's
-off by default and needs certificate files that aren't included here. The published car-side certificate has expired,
-so a car that checks dates will refuse to connect until you switch MITM off again. I've only tried it at a desk, with
-Google's Desktop Head Unit.
+it. MITM mode lets it open the stream, for example to fit more on the car screen by lowering its density (DPI), or to
+read the car's sensors for the trip log. It's off by default and needs certificate files that aren't included here.
+The car checks the date of its certificate. The dongle keeps it current over your home Wi-Fi, and if the car rejects
+one, it goes back to the previous certificate or turns MITM off by itself. It works in my Ford with SYNC 3.
+
+### Trip log
+
+With MITM mode on, the dongle reads the car's own speed, gear, night mode and fuel messages and keeps a summary of
+each drive: distance, top and average speed, stops, harsh braking and acceleration, night driving. The summaries go to
+your Prometheus Pushgateway with the home upload. It never stores where the car is.
 
 ## Install
 
