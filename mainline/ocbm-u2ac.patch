@@ -169859,10 +169859,10 @@ index 0000000..8114b82
 \ No newline at end of file
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-aa b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-aa
 new file mode 100755
-index 0000000..ea57c4e
+index 0000000..739de1a
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-aa
-@@ -0,0 +1,1319 @@
+@@ -0,0 +1,1431 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# u2ac-aa start|stop|status|persist|aa-now|watch|home-now [all]|capture on|off|show|pair-window [S]|dev on|off|aa|flightlog [last|SEQ]  (Carlinkit U2AC, milouk 2026-11-26)
@@ -170298,21 +170298,26 @@ index 0000000..ea57c4e
 +    if [ -e "$P/u2ac-capture" ]; then
 +        if [ $_m = true ]; then _x=true; else say "capture: waiting for a start with MITM on"; fi
 +    fi
-+    _xs='""' _xk='""' _xe='""' _xp=2048
-+    [ $_x = true ] && { _xs='"decrypted_input"'; _xk='"control,sensor_source,input_source"'; _xe='"0x000b,0x000c"'; _xp=64; }
++    # trip log (on with MITM unless u2ac-trip-off): the car's sensor messages (speed, gear, night mode, fuel...)
++    # in the relay's packet log, read by relay_tick. The capture logs a superset (control and input too)
++    _tr=false; [ $_m = true ] && [ ! -e "$P/u2ac-trip-off" ] && _tr=true
++    _xs='""' _xk='""' _xe='""' _xp=2048 _pd=false
++    if [ $_x = true ]; then _xk='"control,sensor_source,input_source"'; elif [ $_tr = true ]; then _xk='"sensor_source"'; fi
++    [ "$_xk" = '""' ] || { _pd=true; _xs='"decrypted_input"'; _xe='"0x000b,0x000c"'; _xp=64; }
 +    # the companion app's two ways in (vendor channel, Bluetooth RFCOMM): never, we do not use the app. One sed
 +    # script: the values carry no spaces, the line's comment stays
 +    : > /run/aa-conf.sed
-+    for _kv in add_vendor_channel=false enable_companion_bt=false advertise=$_v pkt_debug=$_x \
-+        pkt_debug_filter_enabled=$_x pkt_debug_filter_stages=$_xs pkt_debug_filter_service_kinds=$_xk \
++    for _kv in add_vendor_channel=false enable_companion_bt=false advertise=$_v pkt_debug=$_pd \
++        pkt_debug_filter_enabled=$_pd pkt_debug_filter_stages=$_xs pkt_debug_filter_service_kinds=$_xk \
 +        pkt_debug_filter_exclude_message_ids=$_xe pkt_debug_filter_max_payload_bytes=$_xp; do
 +        grep -qE "^[[:space:]]*${_kv%%=*}[[:space:]]*=" "$_f" || echo "  ${_kv%%=*} = ${_kv#*=}" >> "$_f"
 +        printf 's|^([[:space:]]*%s[[:space:]]*=[[:space:]]*)[^[:space:]#]*|\\1%s|\n' "${_kv%%=*}" "${_kv#*=}" >> /run/aa-conf.sed
 +    done
 +    sed -i -E -f /run/aa-conf.sed "$_f"; rm -f /run/aa-conf.sed
-+    rm -f /run/u2ac-mitm-on /run/u2ac-mitm.rej /run/u2ac-mitm.off /run/u2ac-capture-on
++    rm -f /run/u2ac-mitm-on /run/u2ac-mitm.rej /run/u2ac-mitm.off /run/u2ac-capture-on /run/u2ac-trip-on
 +    [ $_m = false ] || { : > /run/u2ac-mitm-on; say "MITM on (screen density $_d, 0 = the car's own)"; }
 +    [ $_x = false ] || { : > /run/u2ac-capture-on; say "capture: recording what the car offers in this drive"; }
++    [ $_tr = false ] || { : > /run/u2ac-trip-on; say "trip: logging the car's speed, gear, night mode and fuel in this drive"; }
 +    [ $_v = true ] || say "Bluetooth: hidden (a phone is paired; the web page opens a pairing window)"
 +}
 +# bt_paired: BlueZ holds a link key for at least one phone
@@ -170415,6 +170420,8 @@ index 0000000..ea57c4e
 +            }
 +            # the phone sends its app icons (escaped PNG) in its discovery request: noise
 +            key != "" && /^  [a-z_]*icon: "/ { next }
++            # a location sample: which fields the car sends, never where the car is
++            key != "" && /^ +(latitude|longitude)(_e7)?: / { sub(/:.*/, ": <removed>") }
 +            key != "" {
 +                if ($0 ~ /^  [a-z_]+( \{|:)/) { fld = $1; sub(/:$/, "", fld); if (index(" " shape " ", " " fld " ") == 0) shape = shape (shape == "" ? "" : " ") fld }
 +                if (length(rec) < 4096) rec = rec $0 "\n"
@@ -170431,6 +170438,76 @@ index 0000000..ea57c4e
 +    say "capture: saved in flight log seq $1 (u2ac-aa capture show)"
 +    state_save force
 +}
++
++# relay_tick: the relay's log read once, every 30 s in car mode, each new byte once (the drive record used to grep the
++# whole log, which undercounts once cap_logs cuts it: a capture drive of 34 min recorded no session, 2026-12-01).
++# Running totals in $RT (k=v lines): ses (sessions), err (connection errors), ring (hands-free guard rings), off
++# (bytes read). With the trip log (aa_conf: /run/u2ac-trip-on) also the trip, from the car's sensor batches in the
++# packet log: km (speed integrated), vmx (top km/h), mv (moving s), id (stopped in Drive s), st (stops), hb / ha
++# (harsh braking <= -3.5 m/s2, hard acceleration >= 3 m/s2, one per event), nt (s in night mode), sn (sensors seen:
++# 1 speed, 2 gear, 4 night, 8 driving status, 16 fuel, 32 location), fu fr lw (fuel level, range, low-fuel
++# warning, last values), lc (location batches: counted, the coordinates are never kept), vk (km/h now).
++# Speed samples more than 5 s apart (a gap, a new session) are not integrated. RELAY_LOG: the selftest's log.
++RT=/run/u2ac-relay.st
++relay_tick() {
++    _lf=${RELAY_LOG:-/run/log/aa-proxy-rs.log}
++    _sz=$(wc -c < "$_lf" 2> /dev/null); _sz=${_sz:-0}
++    [ -f $RT ] || : > $RT
++    _off=$(sed -n 's/^off=//p' $RT); _off=${_off:-0}
++    # cut by cap_logs: carry on from its new end (re-reading would count events twice)
++    [ "$_sz" -lt "$_off" ] && _off=$_sz
++    _tr=0; [ -e /run/u2ac-trip-on ] && _tr=1
++    tail -c +$((_off + 1)) "$_lf" 2> /dev/null | awk -v sz="$_sz" -v trip=$_tr -v st=$RT '
++        function ts(l,  h) { split(substr(l, 13, 12), h, ":"); return (substr(l, 9, 2) - 1) * 86400 + h[1] * 3600 + h[2] * 60 + h[3] }
++        function speed(v, t,  dt, pv, a) {
++            S["sn"] = S["sn"] + 0; S["vk"] = sprintf("%.0f", v * 3.6)
++            if (S["pt"] != "" && t > S["pt"] && t - S["pt"] <= 5) {
++                dt = t - S["pt"]; pv = S["pv"]
++                S["km"] += (pv + v) / 2 * dt / 1000; a = (v - pv) / dt
++                if (a <= -3.5) { if (!S["hbon"]) { S["hb"]++; S["hbon"] = 1 } } else if (a > -2) S["hbon"] = 0
++                if (a >= 3) { if (!S["haon"]) { S["ha"]++; S["haon"] = 1 } } else if (a < 2) S["haon"] = 0
++                if (v > 0.5 || pv > 0.5) S["mv"] += dt; else if (S["gr"] == "GEAR_DRIVE") S["id"] += dt
++                if (S["ng"] == 1) S["nt"] += dt
++            }
++            if (S["mvst"] && v < 0.3) { S["st"]++; S["mvst"] = 0 } else if (v >= 2) S["mvst"] = 1
++            if (v * 3.6 > S["vmx"] + 0) S["vmx"] = v * 3.6
++            S["pt"] = t; S["pv"] = v
++        }
++        function bit(b) { if (int(S["sn"] / b) % 2 == 0) S["sn"] += b }
++        FILENAME == st { j = index($0, "="); if (j) S[substr($0, 1, j - 1)] = substr($0, j + 1); next }
++        { gsub(/\033\[[0-9;]*m/, "") }
++        index($0, "Starting to proxy data") { S["ses"]++ }
++        index($0, "Connection error") { S["err"]++ }
++        index($0, "hfp-guard:") && index($0, "RING") { S["ring"]++ }
++        !trip { next }
++        /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9], / {
++            if (index($0, "message_id = ")) { inb = index($0, "SENSOR_MESSAGE_BATCH") > 0; t = ts($0); blk = ""; next }
++            r = $0; sub(/^[0-9-]+, [0-9:.]+ +\[[A-Z]+\] */, "", r); if (r !~ /^[ \t]*$/) inb = 0
++            next
++        }
++        !inb { next }
++        /^  [a-z_]+ \{$/ { blk = $1
++            if (blk == "speed_data") bit(1); else if (blk == "gear_data") bit(2)
++            else if (blk == "night_mode_data") { bit(4); S["ng"] = 0 } else if (blk == "driving_status_data") bit(8)
++            else if (blk == "fuel_data") bit(16); else if (blk == "location_data") { bit(32); S["lc"]++ }
++            next }
++        /^  \}$/ { blk = ""; next }
++        blk == "speed_data" && $1 == "speed_e3:" { speed($2 / 1000, t); next }
++        blk == "gear_data" && $1 == "gear:" { S["gr"] = $2; next }
++        blk == "night_mode_data" && $1 == "night_mode:" { S["ng"] = ($2 == "true") ? 1 : 0; next }
++        blk == "driving_status_data" && $1 == "status:" { S["ds"] = $2; next }
++        blk == "fuel_data" && $1 == "fuel_level:" { S["fu"] = $2; next }
++        blk == "fuel_data" && $1 == "range:" { S["fr"] = $2; next }
++        blk == "fuel_data" && $1 == "low_fuel_warning:" { S["lw"] = ($2 == "true") ? 1 : 0; next }
++        END {
++            S["off"] = sz
++            # ("in": a plain S["km"] test would create the key, a trip-off state would get an empty km=)
++            if ("km" in S) S["km"] = sprintf("%.3f", S["km"]); if ("vmx" in S) S["vmx"] = sprintf("%.0f", S["vmx"])
++            for (k in S) printf "%s=%s\n", k, S[k]
++        }' $RT - > $RT.new 2> /dev/null && mv -f $RT.new $RT
++}
++# rt KEY: a running total from $RT (empty if none)
++rt() { sed -n "s/^$1=//p" $RT 2> /dev/null; }
 +
 +# wifi_autojoin: a phone that joins the hotspot by itself (the network saved on it, e.g. after opening the web page
 +# over it) competes with the network Android Auto asks for (aa-proxy-rs #153: failed starts). A station that opened
@@ -170462,9 +170539,14 @@ index 0000000..ea57c4e
 +        _n=0; read -r _n _ < "$P/u2ac-autojoin" 2> /dev/null; _n=$((${_n:-0} + 1))
 +        _ck=$(cat /run/u2ac-clock 2> /dev/null); case $_ck in '' | *[!0-9]*) _t=x ;; *) _t=$((_up + _ck)) ;; esac
 +        echo "$_n $_t" > "$P/u2ac-autojoin"
-+        say "wifi: a phone (..${_m#??:??:??:}) joined the hotspot and used nothing for 60 s: the network is probably saved on it with auto-connect ($_n so far)"
++        say "wifi: a device (..${_m#??:??:??:}) joined the hotspot and used nothing for 60 s: the network is probably saved on it with auto-connect ($_n so far)"
++        _aj=1
 +    done
 +    rm -f $AJ/new
++    # to flash at once, even in a session (the saver waits for no session, and a drive ends with the power cut in
++    # one: seen 2026-12-02, a laptop joined in 4 drives and no warning survived), once a boot
++    if [ "${_aj:-0}" = 1 ] && [ ! -e $AJ/saved ]; then : > $AJ/saved; state_save force; fi
++    _aj=0
 +}
 +
 +# pair_window SECONDS: the dongle discoverable for SECONDS (the kernel ends it), for a new phone to pair
@@ -170765,10 +170847,24 @@ index 0000000..ea57c4e
 +    echo "=== stations"; iw dev wlan0 station dump 2> /dev/null | grep -E 'Station|signal:|connected time|rx bitrate'
 +    echo "=== u2ac-aa.log"; tail -c 65536 "$LOG" 2> /dev/null
 +    echo "=== aa-proxy-rs.console"; tail -c 32768 /run/log/aa-proxy-rs.console 2> /dev/null
-+    echo "=== aa-proxy-rs.log (last $1 B)"; tail -c "$1" /run/log/aa-proxy-rs.log 2> /dev/null
++    # without the packet log's blocks (trip log, capture): the relay's own lines stay in the slot, and no car position
++    # (location batches) ever reaches flash
++    echo "=== aa-proxy-rs.log (last $1 B, packet log left out)"; tail -c "$1" /run/log/aa-proxy-rs.log 2> /dev/null | pkt_strip
 +    echo "=== bluetoothd.log"; tail -c 32768 /run/log/bluetoothd.log 2> /dev/null
 +    echo "=== hostapd.log"; tail -c 16384 /run/log/hostapd.log 2> /dev/null
 +    echo "=== dmesg"; dmesg 2> /dev/null | tail -c 49152
++}
++# pkt_strip: a relay log without its packet log (each "message_id = ..." line and the lines of its decoded block, up to
++# the next log line with text), and any coordinate line left as a precaution
++pkt_strip() {
++    awk '{ c = $0; gsub(/\033\[[0-9;]*m/, "", c) }
++        c ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9], / {
++            if (index(c, "message_id = ")) { blk = 1; next }
++            r = c; sub(/^[0-9-]+, [0-9:.]+ +\[[A-Z]+\] */, "", r); if (r ~ /^[ \t]*$/ && blk) next
++            blk = 0; print; next }
++        blk { next }
++        /(latitude|longitude)(_e7)?[:"=]/ { next }
++        { print }'
 +}
 +fl_write() { # WHY; exit 0 only when the slot was written (FL_N=99 below means "stop recording", not a write)
 +    [ -e "$P/u2ac-flightlog-off" ] && return 1
@@ -170820,19 +170916,19 @@ index 0000000..ea57c4e
 +    _ck=$(cat /run/u2ac-clock 2> /dev/null); case $_ck in '' | *[!0-9]*) ;; *) _t=$((_up + _ck)) ;; esac
 +    _rep=0; for _x in "$WI"/*.n; do [ -s "$_x" ] && _rep=$((_rep + $(cat "$_x"))); done
 +    _rst=$(grep -c 'aa-proxy-rs exited' "$LOG" 2> /dev/null)
++    # sessions, errors and rings: relay_tick's running totals (a grep of the RAM log undercounts once cap_logs cut it)
 +    { iw dev wlan0 station dump 2> /dev/null
-+      echo "@@aa"; grep -F -e 'Starting to proxy data' -e 'Connection error' -e 'hfp-guard:' /run/log/aa-proxy-rs.log 2> /dev/null
 +      echo "@@hap"; grep -F 'AP-STA-CONNECTED' /run/log/hostapd.log 2> /dev/null
 +      echo "@@sys"; for _f in /sys/class/thermal/thermal_zone0/temp /sys/class/net/wlan0/statistics/rx_bytes \
 +          /sys/class/net/wlan0/statistics/tx_bytes; do v=; read -r v < "$_f" 2> /dev/null; echo "${v:-x}"; done
 +      grep -m 1 '^MemAvailable:' /proc/meminfo; head -n 1 /proc/stat
 +    } | awk -v up="$_up" -v t="$_t" -v ls="$((${dr_lt:-0} * 5))" -v rep="$_rep" -v rst="${_rst:-0}" \
++            -v ses="$(rt ses)" -v err="$(rt err)" -v ring="$(rt ring)" \
 +            -v tmax="${dr_tmax:-x}" -v bmin="${dr_bmin:-x}" -v sta="${dr_sta:-0}" -v mem="${dr_mem:-x}" '
 +        /^@@/ { sec = substr($0, 3); next }
 +        sec == "" && /^Station/ { n++ }
 +        sec == "" && /^[ \t]*tx bitrate:/ { b = $3 + 0; if (b > 0 && (bmin == "x" || b < bmin + 0)) bmin = b }
 +        sec == "" && /^[ \t]*tx failed:/ { txf += $3 }
-+        sec == "aa" { if (index($0, "Starting to proxy data")) ses++; else if (index($0, "Connection error")) err++; else if (index($0, "RING")) ring++ }
 +        sec == "hap" { for (i = 1; i < NF; i++) if ($i == "AP-STA-CONNECTED") { dev[$(i + 1)] = 1; join++ } }
 +        sec == "sys" { v[++nv] = $0 }
 +        END {
@@ -170842,12 +170938,21 @@ index 0000000..ea57c4e
 +            cpu = tot ? int(100 * (tot - c[5] - c[6]) / tot) : 0
 +            if (n > sta) sta = n; nd = 0; for (d in dev) nd++
 +            printf "D1 up=%d t=%s ls=%d ses=%d err=%d ring=%d rst=%d rep=%d tmax=%s bmin=%s sta=%d dev=%d join=%d txf=%d rx=%s tx=%s mem=%s cpu=%d\n", \
-+                up, t, ls, ses, err, ring, rst, rep, tmax, bmin, sta, nd, join, txf, v[2], v[3], mem, cpu
++                up, t, ls, ses + 0, err + 0, ring + 0, rst, rep, tmax, bmin, sta, nd, join, txf, v[2], v[3], mem, cpu
 +            print tmax, bmin, sta, mem
 +        }' > /run/dr.rec 2> /dev/null || return 0
 +    { read -r _l; read -r dr_tmax dr_bmin dr_sta dr_mem; } < /run/dr.rec
++    # the trip so far (relay_tick, trip log on): on the same line, or a T1 line of its own when both pass 255 bytes
++    _tf=; [ -e /run/u2ac-trip-on ] && _tf=$(awk -F= '{ v[$1] = $2 } END {
++        printf " km=%.1f vmx=%d mv=%d id=%d st=%d hb=%d ha=%d nt=%d sn=%d", v["km"], v["vmx"], v["mv"], v["id"], v["st"], v["hb"], v["ha"], v["nt"], v["sn"]
++        if (v["fu"] != "") printf " fu=%d", v["fu"]; if (v["fr"] != "") printf " fr=%d", v["fr"] }' $RT 2> /dev/null)
++    _tl=; if [ $((${#_l} + ${#_tf})) -le 255 ]; then _l="$_l$_tf"; elif [ -n "$_tf" ]; then _tl="T1 up=$_up$_tf"; fi
 +    printf '%-255.255s\n' "$_l" > /run/dr.line
 +    dd if=/run/dr.line of="$FL_D" bs=256 seek=$((_o / 256)) conv=notrunc 2> /dev/null && DR_N=$((DR_N + 1))
++    if [ -n "$_tl" ] && [ "$DR_N" -lt 256 ]; then
++        printf '%-255.255s\n' "$_tl" > /run/dr.line
++        dd if=/run/dr.line of="$FL_D" bs=256 seek=$(((DR_OFF + DR_N * 256) / 256)) conv=notrunc 2> /dev/null && DR_N=$((DR_N + 1))
++    fi
 +    rm -f /run/dr.rec /run/dr.line
 +}
 +# fl_erased OFF: the 128 KiB slot at OFF reads all 0xFF
@@ -170880,7 +170985,7 @@ index 0000000..ea57c4e
 +                | head -c "$_n" | gunzip -c
 +            # the drive records in the slot's second half (dr_rec), padding stripped
 +            dd if="$FL_D" bs=65536 skip=$(((FL_OFF + _i * FL_SLOT) / 65536 + 1)) count=1 2> /dev/null | tr -d '\377' \
-+                | awk '/^D1 up=[0-9]+ / && length($0) < 300 { sub(/ +$/, ""); if (!n++) print "=== drive records"; print }'
++                | awk '/^(D1|T1) up=[0-9]+ / && length($0) < 300 { sub(/ +$/, ""); if (!n++) print "=== drive records"; print }'
 +            return
 +        fi
 +        _i=$((_i + 1))
@@ -171025,7 +171130,8 @@ index 0000000..ea57c4e
 +            _b=$(bt_key); [ "$_b" = "$bk" ] || { state_save force && bk=$_b; }
 +            # MITM: does the car take our car-side certificate? (until one session lasts)
 +            [ -e /run/u2ac-mitm-on ] && mitm_check
-+            [ $((k % 6)) = 0 ] && { state_save; cap_logs; }
++            # the relay log's new lines (running totals, trip) before cap_logs may cut it
++            [ $((k % 6)) = 0 ] && { [ -s /run/aa-proxy-rs.pid ] && relay_tick; state_save; cap_logs; }
 +            if [ -s /run/aa-proxy-rs.pid ]; then
 +                # a phone that joins the hotspot by itself (its saved network), every 30 s
 +                [ $((k % 6)) = 3 ] && wifi_autojoin
@@ -171106,6 +171212,10 @@ index 0000000..ea57c4e
 +        elif bt_paired; then echo "Bluetooth: hidden, a phone is paired (the web page opens a pairing window)"
 +        else echo "Bluetooth: visible, no phone paired yet"; fi
 +        [ -s "$P/u2ac-autojoin" ] && echo "phone auto-joins of the hotspot: $(cut -d' ' -f1 "$P/u2ac-autojoin") (the network is saved on a phone, see the web page)"
++        if [ -e "$P/u2ac-trip-off" ]; then echo "trip log: off"
++        elif [ -e /run/u2ac-trip-on ]; then
++            awk -F= '{ v[$1] = $2 } END { printf "trip log: %.1f km, top %d km/h, moving %d min, %d stops, sensors seen %d\n", v["km"], v["vmx"], v["mv"] / 60, v["st"], v["sn"] }' $RT 2> /dev/null
++        else echo "trip log: on (with MITM, from the next car start)"; fi
 +        u2ac-home status 2> /dev/null
 +        ;;
 +    home-now)
@@ -171168,6 +171278,8 @@ index 0000000..ea57c4e
 +        ;;
 +    capture-extract) capture_extract; _r=$?; cat /run/u2ac-capture.txt; exit $_r ;;
 +    autojoin-check) wifi_autojoin ;;
++    relay-tick) relay_tick; cat $RT ;;
++    pkt-strip) pkt_strip ;;
 +    pair-window) _s=${2:-120}; case $_s in [1-9] | [1-9][0-9] | [1-2][0-9][0-9] | 300) ;; *) _s=120 ;; esac; pair_window "$_s" ;;
 +    conf) aa_conf ;;
 +    sleep-now) mkdir -p "$WI"; car_sleep "by hand (u2ac-aa sleep-now)"; echo "sleeping: radios off, the USB port waits for a host" ;;
@@ -173565,10 +173677,10 @@ HcmV?d00001
 
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-home b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-home
 new file mode 100755
-index 0000000..ab78080
+index 0000000..2c493aa
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-home
-@@ -0,0 +1,441 @@
+@@ -0,0 +1,453 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# u2ac-home prep|push [SECONDS]|cleanup|status   (Carlinkit U2AC, milouk 2026-11-28)
@@ -173685,11 +173797,14 @@ index 0000000..ab78080
 +
 +# drive SLOTTEXT: the slot's last drive record (u2ac-aa dr_rec) as u2ac_drive_* (Prometheus text, no HELP)
 +drive() {
-+    awk '/^D1 up=/ { last = $0; n++ }
++    # trip fields (u2ac-aa relay_tick, trip log on) ride on the D1 line, or on a T1 line of their own when a long D1
++    # left no room: T1 first, so a later D1 that carries them wins
++    awk '/^D1 up=/ { last = $0; n++ } /^T1 up=/ { tlast = $0 }
 +    function g(name, v) { if (v == "" || v == "x") return; printf "# TYPE %s gauge\n%s %s\n", name, name, v }
++    function kv(s,  m, i, j) { m = split(s, F, " "); for (i = 2; i <= m; i++) { j = index(F[i], "="); if (j) v[substr(F[i], 1, j - 1)] = substr(F[i], j + 1) } }
 +    END {
 +        if (!n) exit
-+        m = split(last, F, " "); for (i = 2; i <= m; i++) { j = index(F[i], "="); if (j) v[substr(F[i], 1, j - 1)] = substr(F[i], j + 1) }
++        if (tlast != "") kv(tlast); kv(last)
 +        g("u2ac_drive_records", n)
 +        g("u2ac_drive_seconds", v["up"]); g("u2ac_drive_live_seconds", v["ls"])
 +        g("u2ac_drive_sessions", v["ses"]); g("u2ac_drive_drops", (v["ses"] + 0 > 1) ? v["ses"] - 1 : 0)
@@ -173701,6 +173816,15 @@ index 0000000..ab78080
 +        if (v["mem"] != "x" && v["mem"] != "") g("u2ac_drive_memory_available_min_bytes", v["mem"] * 1024)
 +        if (v["cpu"] != "") g("u2ac_drive_cpu_busy_ratio", v["cpu"] / 100)
 +        g("u2ac_drive_end_timestamp_seconds", v["t"])
++        if ("sn" in v) {   # the trip, from the car sensor messages (never a position)
++            g("u2ac_drive_distance_km", v["km"]); g("u2ac_drive_speed_max_kmh", v["vmx"]); g("u2ac_drive_moving_seconds", v["mv"])
++            if (v["mv"] + 0 > 0) g("u2ac_drive_speed_avg_kmh", sprintf("%.1f", v["km"] * 3600 / v["mv"]))
++            g("u2ac_drive_stopped_in_drive_seconds", v["id"]); g("u2ac_drive_stops", v["st"])
++            g("u2ac_drive_harsh_brakes", v["hb"]); g("u2ac_drive_hard_accelerations", v["ha"]); g("u2ac_drive_night_seconds", v["nt"])
++            g("u2ac_drive_fuel_level", v["fu"]); g("u2ac_drive_fuel_range", v["fr"])
++            printf "# TYPE u2ac_drive_car_sensor gauge\n"; n = split("speed gear night driving_status fuel location", SN, " "); b = 1
++            for (i = 1; i <= n; i++) { printf "u2ac_drive_car_sensor{sensor=\"%s\"} %d\n", SN[i], int(v["sn"] / b) % 2; b *= 2 }
++        }
 +    }' "$1"
 +}
 +
@@ -174012,10 +174136,10 @@ index 0000000..ab78080
 +esac
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-metrics b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-metrics
 new file mode 100755
-index 0000000..0159e45
+index 0000000..669334e
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-metrics
-@@ -0,0 +1,247 @@
+@@ -0,0 +1,269 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# u2ac-metrics: the dongle's health as Prometheus text (exposition format 0.0.4), for GET /cgi-bin/metrics
@@ -174069,7 +174193,9 @@ index 0000000..0159e45
 +    -v homest="$(head -n 1 "$R/run/u2ac-home/stats" 2> /dev/null)" -v reset="$(cat "$R/run/u2ac-reset" 2> /dev/null)" \
 +    -v bootfails="$(cat "$R/run/u2ac-bootfails" 2> /dev/null)" -v clock="$(cat "$R/run/u2ac-clock" 2> /dev/null)" \
 +    -v probe="$(cat "$R/run/u2ac-usbprobe" 2> /dev/null)" -v host="$(cat "$R/run/u2ac-usbhost" 2> /dev/null)" \
-+    -v rel="$(head -n 1 "$R/etc/baseline-release" 2> /dev/null)" -v kver="$(uname -r)" '
++    -v rel="$(head -n 1 "$R/etc/baseline-release" 2> /dev/null)" -v kver="$(uname -r)" \
++    -v rtses="$(sed -n 's/^ses=//p' "$R/run/u2ac-relay.st" 2> /dev/null)" -v rterr="$(sed -n 's/^err=//p' "$R/run/u2ac-relay.st" 2> /dev/null)" \
++    -v trip="$([ -e "$R/run/u2ac-trip-on" ] && tr '\n' ' ' < "$R/run/u2ac-relay.st" 2> /dev/null)" '
 +function rd(f,   l) { l = ""; if ((getline l < f) <= 0) l = ""; close(f); return l }
 +function lab(s) { gsub(/[ \t]+/, "_", s); gsub(/[^A-Za-z0-9._:+-]/, "", s); return s }
 +function num(v) { return sprintf("%.10g", v + 0) }
@@ -174158,6 +174284,9 @@ index 0000000..0159e45
 +    one("u2ac_aa_car_accept_seconds", "gauge", "last time the car took from asking for Android Auto to switching (its consent)", caracc)
 +    one("u2ac_aa_setup_seconds", "gauge", "last Bluetooth call to the phone until Android Auto data flows", setup)
 +    one("u2ac_aa_session_active", "gauge", "1 while the phone holds the Android Auto TCP session", sess + 0)
++    # u2ac-aa relay_tick reads each new byte of the relay log once (running totals in /run/u2ac-relay.st): the larger
++    # of the two, as cap_logs cuts the RAM log in a long drive (sooner with the trip log)
++    if (rtses + 0 > sessions + 0) sessions = rtses; if (rterr + 0 > connerr + 0) connerr = rterr
 +    one("u2ac_aa_sessions_total", "counter", "Android Auto sessions started (proxying began)", sessions + 0)
 +    one("u2ac_aa_connection_errors_total", "counter", "Android Auto relay connection errors", connerr + 0)
 +    one("u2ac_aa_bt_connect_attempts_total", "counter", "Bluetooth connect attempts to the phone", btatt + 0)
@@ -174261,6 +174390,23 @@ index 0000000..0159e45
 +    # how the previous run ended (WDOG1 reset source at boot): power = a normal power-on
 +    if (reset != "") { fam("u2ac_last_reset", "gauge", "what started this boot: power (power-on), software (reboot or kernel panic), watchdog (userspace hung)"); out("u2ac_last_reset", "cause=\"" lab(reset) "\"", 1) }
 +    one("u2ac_boot_failed_attempts", "gauge", "boot-slot counter: rootfs boots that did not finish (3 = recovery)", bootfails)
++    # the trip so far (u2ac-aa relay_tick, from the car sensor messages, trip log on); never a position
++    if (trip != "") {
++        n = split(trip, TS, " "); for (i = 1; i <= n; i++) { j = index(TS[i], "="); tv[substr(TS[i], 1, j - 1)] = substr(TS[i], j + 1) }
++        one("u2ac_trip_distance_km", "gauge", "this drive so far: distance from the car speed sensor", tv["km"] + 0)
++        one("u2ac_trip_speed_kmh", "gauge", "car speed at the last sample", tv["vk"])
++        one("u2ac_trip_speed_max_kmh", "gauge", "this drive so far: top speed", tv["vmx"] + 0)
++        one("u2ac_trip_moving_seconds", "gauge", "this drive so far: time moving", tv["mv"] + 0)
++        one("u2ac_trip_stopped_in_drive_seconds", "gauge", "this drive so far: time stopped with the gear in Drive", tv["id"] + 0)
++        one("u2ac_trip_stops", "gauge", "this drive so far: stops after moving", tv["st"] + 0)
++        one("u2ac_trip_harsh_brakes", "gauge", "this drive so far: braking harder than 3.5 m/s2", tv["hb"] + 0)
++        one("u2ac_trip_hard_accelerations", "gauge", "this drive so far: accelerating harder than 3 m/s2", tv["ha"] + 0)
++        one("u2ac_trip_night_seconds", "gauge", "this drive so far: time with the car in night mode", tv["nt"] + 0)
++        one("u2ac_trip_fuel_level", "gauge", "fuel level the car reports", tv["fu"])
++        fam("u2ac_trip_car_sensor", "gauge", "1 when the car sent this sensor in this drive")
++        n = split("speed gear night driving_status fuel location", SN, " "); b = 1
++        for (i = 1; i <= n; i++) { out("u2ac_trip_car_sensor", "sensor=\"" SN[i] "\"", int(tv["sn"] / b) % 2); b *= 2 }
++    }
 +    if (clock ~ /^[0-9]+$/) one("u2ac_boot_timestamp_seconds", "gauge", "wall-clock time of power-on (learned by this boot home upload)", clock)
 +}'
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/wifi-connect b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/wifi-connect
@@ -175812,7 +175958,7 @@ index 0000000..b43d213
 +opt lease 86400
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/README.md b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/README.md
 new file mode 100644
-index 0000000..5b8a83d
+index 0000000..dc48555
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/README.md
 @@ -0,0 +1,113 @@
@@ -175861,7 +176007,7 @@ index 0000000..5b8a83d
 +| `wifi` | `ssid`, `psk`, `alias` (each optional, empty keeps the current value) | Rewrites the first `  ssid = "…"`, `  wpa_passphrase = "…"` and `  btalias = "…"` lines of `/etc/aa-proxy-rs/config.toml`, writes `/run/persist/u2ac-wifi.conf`, then `u2ac-aa persist`. Applies after a reboot. |
 +| `forget` | `dev=AA:BB:CC:DD:EE:FF` or `dev=all` | `btmgmt -i hci0 unpair`, removes the device directory (and its `cache/` entry), then `u2ac-aa persist`. |
 +| `mode` | `to=auto`, `maintenance` or `aa` | `u2ac-aa dev off`, `dev on` or `dev aa` (from the next boot). |
-+| `opt` | `key`, `value` (only these pairs) | `guard` on/off (hands-free guard, flag `u2ac-hfp-guard-off`), `flightlog` on/off (`u2ac-flightlog-off`, at once), `sleep` on/off (car-off sleep, `u2ac-sleep-off`, at once), `fastflash` on/off (NOR at 49.5 MHz during the boot, `u2ac-qspi-normal`), `led` on/off (`u2ac-led-off`, at once), `btbaud` fast/slow (`u2ac-bt-slowbaud`), `btpatch` stock/0092 (`u2ac-bt-0092`), `usbchunk` 512/1024/2048/4096/8192/16384 (`u2ac-ffs-chunk`, 16384 = default = no file), `capture` on/off (the next drive with MITM records what the car offers, `u2ac-capture`), `btvisible` on/off (discoverable over Bluetooth always, `u2ac-bt-visible`). Then `u2ac-aa persist`. |
++| `opt` | `key`, `value` (only these pairs) | `guard` on/off (hands-free guard, flag `u2ac-hfp-guard-off`), `flightlog` on/off (`u2ac-flightlog-off`, at once), `sleep` on/off (car-off sleep, `u2ac-sleep-off`, at once), `fastflash` on/off (NOR at 49.5 MHz during the boot, `u2ac-qspi-normal`), `led` on/off (`u2ac-led-off`, at once), `btbaud` fast/slow (`u2ac-bt-slowbaud`), `btpatch` stock/0092 (`u2ac-bt-0092`), `usbchunk` 512/1024/2048/4096/8192/16384 (`u2ac-ffs-chunk`, 16384 = default = no file), `capture` on/off (the next drive with MITM records what the car offers, `u2ac-capture`), `btvisible` on/off (discoverable over Bluetooth always, `u2ac-bt-visible`), `trip` on/off (the trip log, `u2ac-trip-off`, at the next car start). Then `u2ac-aa persist`. |
 +| `width` | `to=40` or `80` | Creates or removes `/run/persist/u2ac-wifi-80`, then `u2ac-aa persist`. The hotspot runs at 80 MHz from the next boot only when the firmware offers VHT80 on channel 36. 40 MHz is the default. |
 +| `home` | `ssid`, `psk`, `url` (`psk` may stay empty when the name is unchanged) | Home upload settings: `wpa_passphrase` turns the password (given on its stdin) into the WPA2 key, and `/run/persist/u2ac-home.conf` gets `SSID=`, `PMK=` (that key, never the password) and `URL=http://A.B.C.D:PORT[/path]`, then `u2ac-aa persist`. Port 9091 when none is given. |
 +| `home-off` | | Removes the home upload settings and what it learned (`u2ac-home.freq`, `u2ac-home.sent`), then `u2ac-aa persist`. |
@@ -176141,10 +176287,10 @@ index 0000000..b88e822
 +}' "$V"
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/action b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/action
 new file mode 100755
-index 0000000..c0f48e0
+index 0000000..474a497
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/action
-@@ -0,0 +1,286 @@
+@@ -0,0 +1,288 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# POST /cgi-bin/action (application/x-www-form-urlencoded), fields:
@@ -176160,7 +176306,7 @@ index 0000000..c0f48e0
 +#   pair                          (the dongle discoverable over Bluetooth for 2 minutes, for a new phone)
 +#   autojoin-clear                (dismiss the "a phone joined the hotspot by itself" warning)
 +#   opt       key= value=         (the options, e.g. mitm=on|off, dpi=0|120..150, certauto=on|off, capture=on|off,
-+#                                  btvisible=on|off)
++#                                  btvisible=on|off, trip=on|off)
 +#   aa-now | reboot | recovery
 +# -> {"ok":true,"msg":"...","reboot":bool} or {"ok":false,"error":"...","code":"token|input|..."}
 +_d=${0%/*}; [ "$_d" = "$0" ] && _d=.
@@ -176331,6 +176477,8 @@ index 0000000..c0f48e0
 +        # read at the relay's start (u2ac-aa aa_conf): the next car start
 +        capture:on) optflag u2ac-capture set; M="The next drive with MITM records what the car offers."; WHEN=now ;;
 +        capture:off) optflag u2ac-capture clear; M="Capture off."; WHEN=now ;;
++        trip:on) optflag u2ac-trip-off clear; M="Trip log on (with MITM mode)."; WHEN=now ;;
++        trip:off) optflag u2ac-trip-off set; M="Trip log off."; WHEN=now ;;
 +        btvisible:on) optflag u2ac-bt-visible set; M="Always visible over Bluetooth." ;;
 +        btvisible:off) optflag u2ac-bt-visible clear; M="Visible over Bluetooth only while no phone is paired, or in a pairing window." ;;
 +        dpi:0) optflag u2ac-dpi clear; M="The car's own screen density." ;;
@@ -176433,14 +176581,15 @@ index 0000000..c0f48e0
 +esac
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/logs b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/logs
 new file mode 100755
-index 0000000..1b8581f
+index 0000000..18cbeb6
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/logs
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,36 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# GET /cgi-bin/logs?src=aa|svc|hostapd|bt|web|dmesg&n=200 -> {"ok","src","file","lines":[...]}
-+# The last n lines (20..500, default 200), ANSI colour codes and control characters stripped.
++# The last n lines (20..500, default 200), ANSI colour codes and control characters stripped, car coordinates (the
++# relay's packet log of a location sensor message) replaced: this page needs no access code.
 +_d=${0%/*}; [ "$_d" = "$0" ] && _d=.
 +. "$_d/_lib.sh"
 +
@@ -176467,7 +176616,8 @@ index 0000000..1b8581f
 +        # the list, then the newest car run from its top (status, service log, then aa-proxy-rs's)
 +        { u2ac-aa flightlog; echo; u2ac-aa flightlog last; } 2> /dev/null | head -n "$N"
 +    else tail -n "$N" "$F" 2> /dev/null; fi
-+} | awk -v src="$SRC" -v f="${F#"$R"}" "$AWKLIB"'
++} | sed -E 's/((latitude|longitude)(_e7)?: ?)-?[0-9.]+/\1<removed>/g' \
++  | awk -v src="$SRC" -v f="${F#"$R"}" "$AWKLIB"'
 +BEGIN { printf "{\"ok\":true,\"src\":\"%s\",\"file\":%s,\"lines\":[", src, js(f) }
 +{ l = noansi($0); sub(/\r$/, "", l); sub(/^ +/, "", l); if (length(l) > 600) l = substr(l, 1, 600) "..."; printf "%s%s", (NR > 1 ? "," : ""), js(l) }
 +END { print "]}" }'
@@ -176487,10 +176637,10 @@ index 0000000..51ed059
 +exec u2ac-metrics
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/settings b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/settings
 new file mode 100755
-index 0000000..63e3558
+index 0000000..f6a34ef
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/cgi-bin/settings
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,102 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# GET /cgi-bin/settings -> current Wi-Fi name and channel width, Bluetooth name, paired phones, mode, what a reboot would
@@ -176559,6 +176709,7 @@ index 0000000..63e3558
 +[ -n "$XSEQ" ] || XSEQ=null
 +# Bluetooth always visible (else only while no phone is paired, or in a pairing window); phone auto-joins seen
 +OV=off; [ -e "$P/u2ac-bt-visible" ] && OV=on
++OT=on; [ -e "$P/u2ac-trip-off" ] && OT=off
 +AJN=0 AJT=0; [ -s "$P/u2ac-autojoin" ] && read -r AJN AJT < "$P/u2ac-autojoin"
 +case $AJN in '' | *[!0-9]*) AJN=0 ;; esac; case $AJT in '' | *[!0-9]*) AJT=0 ;; esac
 +
@@ -176568,8 +176719,8 @@ index 0000000..63e3558
 +[ -s "$R/run/u2ac-home/result" ] && HLAST=$(head -n 1 "$R/run/u2ac-home/result" | cut -d' ' -f4-)
 +
 +hdr
-+printf '{"ok":true,"opts":{"guard":"%s","flightlog":"%s","led":"%s","btbaud":"%s","btpatch":"%s","usbchunk":%s,"sleep":"%s","fastflash":"%s","mitm":"%s","dpi":%s,"certauto":"%s","capture":"%s","btvisible":"%s"},"mitm_keys":%s,' \
-+    "$OG" "$OF" "$OL" "$OB" "$OP" "$OU" "$OS" "$OQ" "$OM" "$OD" "$OC" "$OX" "$OV" "$MK"
++printf '{"ok":true,"opts":{"guard":"%s","flightlog":"%s","led":"%s","btbaud":"%s","btpatch":"%s","usbchunk":%s,"sleep":"%s","fastflash":"%s","mitm":"%s","dpi":%s,"certauto":"%s","capture":"%s","btvisible":"%s","trip":"%s"},"mitm_keys":%s,' \
++    "$OG" "$OF" "$OL" "$OB" "$OP" "$OU" "$OS" "$OQ" "$OM" "$OD" "$OC" "$OX" "$OV" "$OT" "$MK"
 +printf '"capture_seq":%s,"autojoin":{"count":%s,"last":%s},' "$XSEQ" "$AJN" "$AJT"
 +printf '"cert":{"serial":%s,"notafter":%s,"last":%s,"result":%s,"this_boot":%s,"paused":%s},' \
 +    "$(jstr "$CSER")" "$CEND" "$CLAST" "$(jstr "$CRES")" "$(jstr "$CBOOT")" "$(jstr "$CPAUSE")"
@@ -176786,10 +176937,10 @@ index 0000000..4d93e02
 +fi
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/index.html b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/index.html
 new file mode 100644
-index 0000000..138fc72
+index 0000000..e30638c
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/share/u2ac/www/index.html
-@@ -0,0 +1,583 @@
+@@ -0,0 +1,584 @@
 +<!doctype html>
 +<html lang="en">
 +<head>
@@ -176977,6 +177128,7 @@ index 0000000..138fc72
 +    <div class="btns"><button class="btn" type="button" id="b-cnow" hidden>Check now</button></div>
 +    <label class="opt"><input type="checkbox" data-key="capture" data-on="on" data-off="off" data-when="at the next car start"><b>Record what the car offers (one drive)</b><span class="sub">On the next drive with MITM mode, the dongle records which sensors, steering-wheel buttons and screen settings the car offers Android Auto, and saves it in the flight recorder. Once Android Auto is on the screen, while still parked, press each steering-wheel button once within 2 minutes. It switches itself off after that drive.</span></label>
 +    <p class="sub" id="cap-info"></p>
++    <label class="opt"><input type="checkbox" data-key="trip" data-on="on" data-off="off" data-when="at the next car start"><b>Trip log</b><span class="sub">With MITM mode, the dongle reads the car's own speed, gear, night mode and fuel messages and keeps a summary of each drive: distance, top and average speed, stops, harsh braking. It goes home with the home upload. It never stores where the car is.</span></label>
 +  </div>
 +  <form class="panel" id="f-dpi">
 +    <label class="opt"><input type="radio" name="d" value="0"><b>The car's own density (default)</b><span class="sub">What the car asks for.</span></label>
@@ -177238,7 +177390,7 @@ index 0000000..138fc72
 +      c.capture_seq ? "The last recording is in flight recorder entry " + c.capture_seq + "." : "";
 +    const aj = c.autojoin || {};
 +    $("#aj").hidden = !aj.count;
-+    $("#aj-t").textContent = aj.count ? "A phone joined the dongle's Wi-Fi by itself and did not start Android Auto (" + aj.count + (aj.count > 1 ? " times" : " time") + (aj.last ? ", last " + day(aj.last) : "") + "). This network is probably saved on that phone with auto-connect, which can make Android Auto fail to start. On the phone, open the Wi-Fi settings, select " + (c.wifi.live_ssid || c.wifi.ssid || "the dongle's network") + " and turn off auto-connect, or forget it." : "";
++    $("#aj-t").textContent = aj.count ? "A device joined the dongle's Wi-Fi by itself and did not use it (" + aj.count + (aj.count > 1 ? " times" : " time") + (aj.last ? ", last " + day(aj.last) : "") + "). This network is probably saved on it with auto-connect. On a phone that can make Android Auto fail to start, and a laptop uses some of the dongle's Wi-Fi capacity. On that device, open the Wi-Fi settings, select " + (c.wifi.live_ssid || c.wifi.ssid || "the dongle's network") + " and turn off auto-connect, or forget it." : "";
 +    const d = $("#devs"); d.replaceChildren();
 +    if (!c.paired.length) d.append(el("div", "empty", "No phone is paired. Pair one from the phone's Bluetooth settings: it lists the dongle as " + (c.bt.alias || "its Bluetooth name") + "."));
 +    for (const p of c.paired) {

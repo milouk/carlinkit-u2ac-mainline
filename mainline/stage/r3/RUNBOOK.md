@@ -50,6 +50,7 @@ Wi-Fi/Bluetooth names, paired phones and startup mode.
 - `u2ac-mitm` / `u2ac-dpi` (120..150): MITM mode and the screen density, see "MITM mode" below (needs the keys).
 - `u2ac-capture`: the next drive with MITM records what the car offers, then switches itself off (see "Capture" below).
 - `u2ac-bt-visible`: discoverable over Bluetooth always (default: only while no phone is paired, or in a pairing window).
+- `u2ac-trip-off`: no trip log (default on with MITM, see "Trip log" below).
 - `audio_max_unacked` (the "voice commands drop words" tweak) only acts with `mitm = true`. Our build runs aa-proxy-rs
   in passthrough (no head-unit certificates), so it is a no-op here and is not offered in the web UI.
   Confirm `iw reg get` shows GR. Never let aa-proxy-rs generate hostapd.conf (its template has TKIP = 54 Mbps cap).
@@ -192,8 +193,21 @@ Since then md_cert is Google's current CarService cert (valid to 2027-03-04), an
   aa_conf at every start (a config.toml saved before they existed gets them).
 - Hotspot auto-join (aa-proxy-rs #153): every 30 s in car mode, wifi_autojoin reads new AP-STA-CONNECTED lines from
   hostapd.log. A station whose address (ARP) has no TCP entry to 5288, 80 or 22 within 60 s = the network saved on a
-  phone with auto-connect: logged, counted in /run/persist/u2ac-autojoin ("COUNT EPOCH|x"), shown as a banner on the
-  Settings tab until dismissed.
+  device with auto-connect: logged, counted in /run/persist/u2ac-autojoin ("COUNT EPOCH|x"), shown as a banner on the
+  Settings tab until dismissed. The first one in a boot is saved at once (state_save force): a drive ends with the
+  power cut inside a session, where the saver never writes (seen 2026-12-02: the user's laptop joined in 4 drives).
+- Trip log (web "Trip log", on with MITM unless u2ac-trip-off): aa_conf turns the packet log on for sensor_source only
+  (the capture logs a superset). relay_tick, every 30 s in car mode before cap_logs, reads each new byte of the relay
+  log once into running totals in /run/u2ac-relay.st: sessions, errors, rings (the drive record and the exporter's
+  counters use them now: whole-log greps undercounted once cap_logs cut the log, the 34 min capture drive recorded no
+  session) and the trip from the sensor batches: distance (speed integrated, gaps over 5 s skipped), top speed, moving
+  and stopped-in-Drive seconds, stops, harsh braking (<= -3.5 m/s2) and hard acceleration (>= 3 m/s2), night seconds,
+  fuel level and range, a mask of the sensors seen. Location batches are counted only, coordinates are never kept:
+  the flight log's copy of the relay log drops the packet log (pkt_strip), the capture digest and the web log page
+  mask coordinates. The trip rides on each D1 record (km vmx mv id st hb ha nt sn fu fr; a T1 line when D1 would pass
+  255 bytes), u2ac-home uploads it as u2ac_drive_* (sensors as u2ac_drive_car_sensor{sensor=...}), u2ac-metrics shows
+  the live u2ac_trip_*. SYNC 3 (capture 2026-12-02) offers speed, gear, night mode, driving status, fuel and location;
+  DHU sends night mode and driving status only. Packet log for sensors on the unit: 5.0 % relay CPU (DHU run).
 
 ## Flight recorder (car runs survive the ignition)
 Car mode writes the logs (u2ac-aa, aa-proxy-rs, bluetoothd, hostapd, dmesg, TCP/USB state) gzip'd into the last

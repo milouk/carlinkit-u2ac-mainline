@@ -130,16 +130,16 @@ L="option mitm refused without keys"; EXP='keys are not installed'; chk -X POST 
 L="settings mitm keys missing"; EXP='"mitm_keys":false'; chk "$U/cgi-bin/settings"
 docker exec u2ac-selftest-web sh -c 'for k in hu_cert hu_key md_cert md_key; do echo "test $k" > /etc/aa-proxy-rs/$k.pem; done'
 # the other options: each key flips its flag (or config.toml line), settings reports it, unknown ones are refused
-for kv in guard:off flightlog:off led:off btbaud:slow btpatch:0092 usbchunk:512 sleep:off fastflash:off mitm:on dpi:130 certauto:off capture:on btvisible:on; do
+for kv in guard:off flightlog:off led:off btbaud:slow btpatch:0092 usbchunk:512 sleep:off fastflash:off mitm:on dpi:130 certauto:off capture:on btvisible:on trip:off; do
   L="option ${kv%%:*} ${kv#*:}"; EXP='"ok":true'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=${kv%%:*}&value=${kv#*:}" "$A"
 done
-docker exec u2ac-selftest-web sh -c 'cd /run/persist && test -e u2ac-hfp-guard-off && test -e u2ac-flightlog-off && test -e u2ac-led-off && test -e u2ac-bt-slowbaud && test -e u2ac-bt-0092 && test -e u2ac-sleep-off && test -e u2ac-qspi-normal && test "$(cat u2ac-ffs-chunk)" = 512 && test -e u2ac-mitm && test "$(cat u2ac-dpi)" = 130 && test -e u2ac-certcheck-off && test -e u2ac-capture && test -e u2ac-bt-visible' \
+docker exec u2ac-selftest-web sh -c 'cd /run/persist && test -e u2ac-hfp-guard-off && test -e u2ac-flightlog-off && test -e u2ac-led-off && test -e u2ac-bt-slowbaud && test -e u2ac-bt-0092 && test -e u2ac-sleep-off && test -e u2ac-qspi-normal && test "$(cat u2ac-ffs-chunk)" = 512 && test -e u2ac-mitm && test "$(cat u2ac-dpi)" = 130 && test -e u2ac-certcheck-off && test -e u2ac-capture && test -e u2ac-bt-visible && test -e u2ac-trip-off' \
   && ok "web: options set their flags and the chunk size" || bad "web: option flags"
-L="settings options"; EXP='"opts":{"guard":"off","flightlog":"off","led":"off","btbaud":"slow","btpatch":"0092","usbchunk":512,"sleep":"off","fastflash":"off","mitm":"on","dpi":130,"certauto":"off","capture":"on","btvisible":"on"},"mitm_keys":true'; chk "$U/cgi-bin/settings"
-for kv in guard:on flightlog:on led:on btbaud:fast btpatch:stock usbchunk:16384 sleep:on fastflash:on mitm:off dpi:0 certauto:on capture:off btvisible:off; do
+L="settings options"; EXP='"opts":{"guard":"off","flightlog":"off","led":"off","btbaud":"slow","btpatch":"0092","usbchunk":512,"sleep":"off","fastflash":"off","mitm":"on","dpi":130,"certauto":"off","capture":"on","btvisible":"on","trip":"off"},"mitm_keys":true'; chk "$U/cgi-bin/settings"
+for kv in guard:on flightlog:on led:on btbaud:fast btpatch:stock usbchunk:16384 sleep:on fastflash:on mitm:off dpi:0 certauto:on capture:off btvisible:off trip:on; do
   L="option back ${kv%%:*}"; EXP='"ok":true'; chk -X POST --data-binary "token=$T&confirm=yes&action=opt&key=${kv%%:*}&value=${kv#*:}" "$A"
 done
-L="settings options default"; EXP='"opts":{"guard":"on","flightlog":"on","led":"on","btbaud":"fast","btpatch":"stock","usbchunk":16384,"sleep":"on","fastflash":"on","mitm":"off","dpi":0,"certauto":"on","capture":"off","btvisible":"off"}'; chk "$U/cgi-bin/settings"
+L="settings options default"; EXP='"opts":{"guard":"on","flightlog":"on","led":"on","btbaud":"fast","btpatch":"stock","usbchunk":16384,"sleep":"on","fastflash":"on","mitm":"off","dpi":0,"certauto":"on","capture":"off","btvisible":"off","trip":"on"}'; chk "$U/cgi-bin/settings"
 # the car-side certificate: settings reports the check's state and a pause; switching MITM on lifts the pause
 docker exec u2ac-selftest-web sh -c 'printf "last=1796100000 res=new after=1830000000 n=0\n" > /run/persist/u2ac-certcheck; echo ABC123 > /run/persist/u2ac-mitm-paused'
 L="settings cert"; EXP='"cert":{"serial":"","notafter":0,"last":1796100000,"result":"new","this_boot":"","paused":"ABC123"}'; chk "$U/cgi-bin/settings"
@@ -161,6 +161,9 @@ L="auto-join warning dismissed"; EXP='Warning dismissed'; chk -X POST --data-bin
 docker exec u2ac-selftest-web test ! -e /run/persist/u2ac-autojoin && ok "web: dismissing removes the auto-join count" || bad "web: auto-join count left"
 L="settings no auto-joins"; EXP='"autojoin":{"count":0,"last":0}'; chk "$U/cgi-bin/settings"
 L="logs flight"; EXP='"src":"flight"'; chk "$U/cgi-bin/logs?n=20&src=flight"
+# the relay log page needs no access code: a location sample's coordinates never leave the dongle through it
+L="logs relay masks coordinates"; EXP='latitude_e7: <removed>'; chk "$U/cgi-bin/logs?n=20&src=aa"
+curl -s -m 20 "$U/cgi-bin/logs?n=20&src=aa" | grep -q '123456789' && bad "web: logs show coordinates" || ok "web: logs show no coordinates"
 L="metrics (no token)"; EXP='u2ac_up 1'; chk "$U/cgi-bin/metrics"
 curl -s -D - -o /dev/null "$U/cgi-bin/metrics" | grep -qi '^content-type: text/plain; version=0.0.4' && ok "web: metrics content type" || bad "web: metrics content type"
 # home upload: the WPA2 key derived (PBKDF2 of the password, checked against Python's), never the password;
@@ -330,8 +333,9 @@ echo "$out" | grep -q '^aa-proxy-rs .* mitm=true+ dpi=130+ ' && echo "$out" | gr
   && echo "$out" | grep -q -- '--- capture slot: seq=[0-9]* up=[0-9]* why=capture' \
   && echo "$out" | grep -q -- '--- capture show: sdr=1 make=1 key=1' \
   && echo "$out" | grep -q -- '--- capture after: switch=off done=[0-9][0-9]* marker=no saved=[1-9]' \
-  && ok "capture drive: packet log on, the slot 120 s into the session has the capture, then the switch is off" \
-  || { bad "capture drive"; echo "$out" | grep -- '--- capture\|capture:\|^aa-proxy-rs '; }
+  && echo "$out" | grep -q -- '--- trip D1: km=0.2 vmx=144' && echo "$out" | grep -q -- '--- trip metrics: u2ac_trip_speed_max_kmh 144 u2ac_trip_car_sensor{sensor="speed"} 1' \
+  && ok "capture drive: packet log on, the slot 120 s into the session has the capture, then the switch is off; trip on the record and in the exporter" \
+  || { bad "capture drive"; echo "$out" | grep -- '--- capture\|capture:\|^aa-proxy-rs \|--- trip'; }
 # the same with no usable flight log area: nothing saved, the switch stays on for the next drive
 out=$(run_arm --privileged -v "$W:/o:ro" -e SCEN=car -e XSCEN=capturenoarea "$TAG" /bin/sh /o/dry.sh 2>&1)
 echo "$out" | grep -q 'capture: nothing saved this drive' && ! echo "$out" | grep -q 'capture: saved' \

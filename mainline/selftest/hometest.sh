@@ -39,7 +39,7 @@ slot() {
 }
 slot 1 bench-test 0
 printf '%s\n' 'D1 up=900 t=x ls=850 ses=1 err=0 ring=0 rst=0 rep=0 tmax=55 bmin=162 sta=1 dev=1 join=1 txf=2 rx=100 tx=10 mem=70000 cpu=30' \
-    'D1 up=1800 t=x ls=1700 ses=2 err=1 ring=4 rst=0 rep=1 tmax=61 bmin=6.5 sta=2 dev=2 join=3 txf=12 rx=500000000 tx=20000000 mem=60000 cpu=35' > /tmp/recs
+    'D1 up=1800 t=x ls=1700 ses=2 err=1 ring=4 rst=0 rep=1 tmax=61 bmin=6.5 sta=2 dev=2 join=3 txf=12 rx=500000000 tx=20000000 mem=60000 cpu=35 km=12.3 vmx=87 mv=1500 id=200 st=4 hb=1 ha=0 nt=600 sn=55 fu=42' > /tmp/recs
 slot 2 session+60s 1
 slot 3 start+90s 1 "" 1795870000
 
@@ -104,6 +104,13 @@ has "drive devices" '^u2ac_drive_hotspot_devices 2$' /run/pgw.body.2
 has "drive memory" '^u2ac_drive_memory_available_min_bytes 61440000$' /run/pgw.body.2
 has "drive cpu" '^u2ac_drive_cpu_busy_ratio 0.35$' /run/pgw.body.2
 has "drive records" '^u2ac_drive_records 2$' /run/pgw.body.2
+# the trip on the last record (u2ac-aa relay_tick): uploaded as u2ac_drive_*, sensors as labels, never a position
+has "trip distance" '^u2ac_drive_distance_km 12.3$' /run/pgw.body.2
+has "trip average speed" '^u2ac_drive_speed_avg_kmh 29.5$' /run/pgw.body.2
+has "trip harsh brakes" '^u2ac_drive_harsh_brakes 1$' /run/pgw.body.2
+has "trip fuel" '^u2ac_drive_fuel_level 42$' /run/pgw.body.2
+has "trip sensor location" '^u2ac_drive_car_sensor{sensor="location"} 1$' /run/pgw.body.2
+has "trip sensor driving status" '^u2ac_drive_car_sensor{sensor="driving_status"} 0$' /run/pgw.body.2
 hasnt "no end time without a clock" '^u2ac_drive_end_timestamp_seconds' /run/pgw.body.2
 has "start time from the header" '^u2ac_drive_start_timestamp_seconds 1795869912$' /run/pgw.body.3
 grep -q '^u2ac_drive_records' /run/pgw.body.3 && { failn=$((failn + 1)); echo "FAIL drive summary without records"; } || pass=$((pass + 1))

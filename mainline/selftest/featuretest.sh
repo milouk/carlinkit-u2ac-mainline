@@ -43,8 +43,11 @@ chk "A: capture filters" "$(v pkt_debug_filter_stages) $(v pkt_debug_filter_serv
 chk "A: capture marker" "$(n /run/u2ac-capture-on)" 1
 chk "A: hexdump stays off" "$(v hexdump_level)" '"Disabled"'
 rm -f /run/persist/u2ac-capture; u2ac-aa conf
-chk "A: capture off restores the defaults" "$(v pkt_debug) $(v pkt_debug_filter_stages) $(v pkt_debug_filter_service_kinds) $(v pkt_debug_filter_max_payload_bytes) $(n /run/u2ac-capture-on)" 'false "" "" 2048 0'
+chk "A: capture off, MITM on: the trip log's packet log, sensors only" "$(v pkt_debug) $(v pkt_debug_filter_stages) $(v pkt_debug_filter_service_kinds) $(v pkt_debug_filter_max_payload_bytes) $(n /run/u2ac-capture-on) $(n /run/u2ac-trip-on)" 'true "decrypted_input" "sensor_source" 64 0 1'
 chk "A: MITM untouched" "$(v mitm)" true
+has "A: trip log said" 'trip: logging the car' /run/log/u2ac-aa.log
+: > /run/persist/u2ac-trip-off; u2ac-aa conf
+chk "A: trip log off restores the defaults" "$(v pkt_debug) $(v pkt_debug_filter_stages) $(v pkt_debug_filter_service_kinds) $(v pkt_debug_filter_max_payload_bytes) $(n /run/u2ac-trip-on)" 'false "" "" 2048 0'
 # a config.toml saved by the web UI before these settings existed: they are added with our values
 fresh; printf '# old\n  ssid = "AutoKit"\n  mitm = false\n' > $C; pair; u2ac-aa conf
 chk "A: old config gets the keys" "$(v add_vendor_channel) $(v enable_companion_bt) $(v advertise) $(v pkt_debug)" "false false false false"
@@ -63,7 +66,7 @@ pk() { # pk SEC MS ID NAME KIND: a packet header line and its decoded block (BOD
     printf '  head_unit_name: "SYNC3"\n  make: "Ford"\n  services {\n    id: 1\n  }\n' | pk 2 0 0006 MESSAGE_SERVICE_DISCOVERY_RESPONSE control
     printf '  keycodes: 65538\n  keycodes: 87\n' | pk 3 0 8002 INPUT_MESSAGE_KEY_BINDING_REQUEST input_source
     printf '  small_icon: "\\211PNG\\r\\n"\n  label_text: "Android"\n' | pk 3 5 0005 MESSAGE_SERVICE_DISCOVERY_REQUEST control
-    for i in 1 2 3; do printf '  location_data {\n    latitude_e7: 1\n  }\n' | pk 4 $i 8003 SENSOR_MESSAGE_BATCH sensor_source; done
+    for i in 1 2 3; do printf '  location_data {\n    latitude_e7: 123456789\n    longitude_e7: -98765432\n  }\n' | pk 4 $i 8003 SENSOR_MESSAGE_BATCH sensor_source; done
     for i in 1 2; do printf '  night_mode_data {\n    night_mode: true\n  }\n' | pk 5 $i 8003 SENSOR_MESSAGE_BATCH sensor_source; done
     i=0; while [ $i -lt 45 ]; do printf '  timestamp: %d\n  key_event {\n    keys {\n      keycode: 87\n      down: true\n    }\n  }\n' $i | pk 6 $i 8001 INPUT_MESSAGE_INPUT_REPORT input_source; i=$((i + 1)); done
     ts 7 0; echo "${E}[3m${E}[90m proxy: ${E}[0m ⌛ session time: 2m 1s"
@@ -83,6 +86,8 @@ chk "B: input up to 40" "$(grep -c 'INPUT_MESSAGE_INPUT_REPORT), channel' /run/c
 has "B: counted all input" '^45 input_source/INPUT_MESSAGE_INPUT_REPORT$' /run/cap.out
 has "B: counted all batches" '^5 sensor_source/SENSOR_MESSAGE_BATCH$' /run/cap.out
 hasnt "B: no colour codes" "$E" /run/cap.out
+has "B: coordinates masked" '^    latitude_e7: <removed>$' /run/cap.out
+hasnt "B: no coordinate kept" '123456789' /run/cap.out
 hasnt "B: other log lines left out" 'Starting to proxy' /run/cap.out
 chk "B: the record file" "$(cmp -s /run/cap.out /run/u2ac-capture.txt && echo same)" same
 CAP_SDR=/run/none.json u2ac-aa capture-extract > /dev/null; chk "B: no SDR = 1" "$?" 1
@@ -93,7 +98,7 @@ CAP_SDR=/run/sdr.json u2ac-aa capture-extract > /run/cap.out
 chk "B: bounded" "$([ "$(wc -c < /run/cap.out)" -le 82944 ] && echo yes)" yes
 
 # C. the hotspot auto-join check (AJ_UP = uptime now, AJ_ARP/AJ_TCP = the kernel tables)
-rm -rf /run/u2ac-aj /run/persist/u2ac-autojoin; : > /run/log/u2ac-aa.log
+rm -rf /run/u2ac-aj /run/persist/u2ac-autojoin /run/persist.sig; : > /run/log/u2ac-aa.log; : > /run/stub.calls
 H=/run/log/hostapd.log
 printf 'wlan0: AP-ENABLED\nwlan0: AP-STA-CONNECTED AA:BB:CC:00:00:01\nwlan0: AP-STA-CONNECTED aa:bb:cc:00:00:02\nwlan0: AP-STA-CONNECTED aa:bb:cc:00:00:03\n' > $H
 printf 'IP address       HW type     Flags       HW address            Mask     Device\n10.0.0.11        0x1         0x2         aa:bb:cc:00:00:01     *        wlan0\n10.0.0.12        0x1         0x2         aa:bb:cc:00:00:02     *        wlan0\n10.0.0.13        0x1         0x2         aa:bb:cc:00:00:03     *        wlan0\n' > /run/arp
@@ -108,12 +113,14 @@ AJ_UP=159 u2ac-aa autojoin-check; chk "C: not before 60 s" "$(n /run/persist/u2a
 AJ_UP=160 u2ac-aa autojoin-check
 chk "C: idle 60 s = auto-join" "$(cat /run/persist/u2ac-autojoin 2> /dev/null)" "1 1796000160"
 has "C: said" 'joined the hotspot and used nothing for 60 s' /run/log/u2ac-aa.log
+chk "C: to flash at once (a drive ends in a session)" "$(grep -c '^persist save' /run/stub.calls)" 1
 has "C: only the end of its address" '(..00:00:03)' /run/log/u2ac-aa.log
 chk "C: pending emptied" "$(cat /run/u2ac-aj/pend)" ""
 # a station that never got an address
 echo 'wlan0: AP-STA-CONNECTED aa:bb:cc:00:00:04' >> $H
 AJ_UP=200 u2ac-aa autojoin-check; AJ_UP=261 u2ac-aa autojoin-check
 chk "C: no address, nothing used = counted" "$(cut -d' ' -f1 /run/persist/u2ac-autojoin)" 2
+chk "C: once a boot" "$(grep -c '^persist save' /run/stub.calls)" 1
 # the log cut shorter: carries on from its new end, the old joins are not read again
 tail -c 60 $H > /run/h.cut && cat /run/h.cut > $H
 AJ_UP=300 u2ac-aa autojoin-check; AJ_UP=400 u2ac-aa autojoin-check
@@ -163,4 +170,63 @@ slot 2 4 periodic "$(printf '=== capture\nNOT A CAPTURE SLOT')"
 slot 3 5 capture "$(printf '=== metrics\nm 1\n=== capture\nu2ac capture: up 1 s\n--- service discovery response\n{"a":1}\n=== usb: configured\n=== tcp')"
 u2ac-aa capture show > /run/cs.out
 chk "F: the newest capture's section only" "$(cat /run/cs.out)" "$(printf 'u2ac capture: up 1 s\n--- service discovery response\n{"a":1}')"
+# G. relay_tick: running totals and the trip from the relay log, read incrementally (RELAY_LOG = the test's log)
+export RELAY_LOG=/run/rl.log; RT=/run/u2ac-relay.st
+rm -f $RT; : > /run/u2ac-trip-on
+sb() { # sb SEC BLOCK FIELD VALUE...: one sensor batch at 00:01:SEC with BLOCK { FIELD: VALUE ... }
+    _s=$1 _b=$2; shift 2
+    { printf '  %s {\n' "$_b"; while [ $# -gt 1 ]; do printf '    %s: %s\n' "$1" "$2"; shift 2; done; printf '  }\n'; } | pk "$_s" 0 8003 SENSOR_MESSAGE_BATCH sensor_source
+}
+ev() { ts "$1" 500; echo "${E}[3m${E}[90m $2 ${E}[0m $3"; }
+{
+    ev 0 proxy: "♾️ Starting to proxy data between HU and MD..."
+    sb 0 gear_data gear GEAR_DRIVE; sb 0 night_mode_data night_mode true; sb 0 driving_status_data status 0
+    sb 0 fuel_data fuel_level 42 range 380 low_fuel_warning false
+    sb 0 location_data latitude_e7 123456789 longitude_e7 -98765432
+    for kv in 1:0 2:0 3:5000 4:10000 5:15000 6:20000 7:20000 8:10000 9:0 10:0 11:0; do sb ${kv%%:*} speed_data speed_e3 ${kv#*:}; done
+    ev 12 hfp-guard: "RING from the phone"; ev 13 hfp-guard: "RING from the phone"; ev 14 proxy: "🔴 Connection error: read_input_data: timeout"
+} > $RELAY_LOG
+u2ac-aa relay-tick > /dev/null
+r() { sed -n "s/^$1=//p" $RT; }
+chk "G: events" "$(r ses) $(r err) $(r ring)" "1 1 2"
+chk "G: distance (trapezoid, 80 m)" "$(r km)" 0.080
+chk "G: top speed, moving, stopped in Drive" "$(r vmx) $(r mv) $(r id)" "72 7 3"
+chk "G: stops, harsh braking, hard acceleration" "$(r st) $(r hb) $(r ha)" "1 1 1"
+chk "G: night time, sensors seen" "$(r nt) $(r sn)" "10 63"
+chk "G: fuel, location batches" "$(r fu) $(r fr) $(r lw) $(r lc)" "42 380 0 1"
+hasnt "G: no coordinates kept" '123456789' $RT
+chk "G: read to the end" "$(r off)" "$(wc -c < $RELAY_LOG)"
+# the next 30 s: a gap of 9 s is not driven through, the next second is; a second session
+{ ev 15 proxy: "♾️ Starting to proxy data between HU and MD..."; sb 20 speed_data speed_e3 10000; sb 21 speed_data speed_e3 10000; } >> $RELAY_LOG
+u2ac-aa relay-tick > /dev/null
+chk "G: incremental (gap skipped, +10 m)" "$(r km) $(r ses) $(r vmx)" "0.090 2 72"
+# cut by cap_logs: nothing read twice
+tail -c 60 $RELAY_LOG > /run/rl.cut && cat /run/rl.cut > $RELAY_LOG
+u2ac-aa relay-tick > /dev/null
+chk "G: cut log not re-read" "$(r km) $(r ses) $(r err)" "0.090 2 1"
+# trip log off: the events still counted, no trip
+rm -f $RT /run/u2ac-trip-on
+{ ev 0 proxy: "♾️ Starting to proxy data between HU and MD..."; sb 1 speed_data speed_e3 10000; sb 2 speed_data speed_e3 10000; } > $RELAY_LOG
+u2ac-aa relay-tick > /dev/null
+chk "G: trip off = events only" "$(r ses) $(grep -c '^km=' $RT)" "1 0"
+unset RELAY_LOG
+# the flight log's copy of the relay log: no packet log blocks, no coordinates, the relay's own lines kept
+u2ac-aa pkt-strip < /run/log/aa-proxy-rs.log > /run/strip.out
+has "G: strip keeps the relay lines" 'Starting to proxy data' /run/strip.out
+hasnt "G: strip drops packet headers" 'message_id = ' /run/strip.out
+hasnt "G: strip drops decoded blocks" 'keycodes: 65538' /run/strip.out
+hasnt "G: strip drops coordinates" '123456789' /run/strip.out
+
+# H. the upload of a drive record (u2ac-home drive): trip fields on D1, or on a T1 line when D1 had no room
+sed -n '/^drive() {/,/^}/p' /usr/sbin/u2ac-home > /run/drive.sh; . /run/drive.sh
+D1='D1 up=600 t=x ls=550 ses=1 err=0 ring=0 rst=0 rep=0 tmax=40 bmin=81 sta=1 dev=1 join=1 txf=1 rx=1 tx=1 mem=80000 cpu=5'
+printf '%s\n%s\n' "$D1" 'T1 up=600 km=5.0 vmx=50 mv=600 id=0 st=1 hb=0 ha=0 nt=0 sn=1' > /run/recs; drive /run/recs > /run/drv.out
+has "H: T1 trip uploaded" '^u2ac_drive_distance_km 5.0$' /run/drv.out
+has "H: T1 average speed" '^u2ac_drive_speed_avg_kmh 30.0$' /run/drv.out
+has "H: T1 is not a drive record" '^u2ac_drive_records 1$' /run/drv.out
+has "H: speed sensor seen" '^u2ac_drive_car_sensor{sensor="speed"} 1$' /run/drv.out
+printf '%s\n%s\n' 'T1 up=600 km=5.0 vmx=50 mv=600 id=0 st=1 hb=0 ha=0 nt=0 sn=1' "$D1 km=7.5 vmx=60 mv=900 id=0 st=2 hb=0 ha=0 nt=0 sn=3" > /run/recs; drive /run/recs > /run/drv.out
+has "H: a later D1 with the trip wins" '^u2ac_drive_distance_km 7.5$' /run/drv.out
+printf '%s\n' "$D1" > /run/recs; drive /run/recs > /run/drv.out
+hasnt "H: no trip, no trip metrics" 'u2ac_drive_distance_km' /run/drv.out
 echo "feature: pass=$pass fail=$failn"

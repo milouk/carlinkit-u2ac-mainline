@@ -142,6 +142,11 @@ case ${XSCEN:-} in
           echo "1970-01-01, 00:00:30.101 ${E}[34m[INFO]${E}[0m "; printf 'proto {\n  make: "Ford"\n}\n'
           echo "1970-01-01, 00:00:31.000 ${E}[34m[INFO]${E}[0m message_id = 8001, Some(INPUT_MESSAGE_INPUT_REPORT), channel=0x05, service_kind=input_source"
           echo "1970-01-01, 00:00:31.001 ${E}[34m[INFO]${E}[0m "; printf 'proto {\n  key_event {\n    keys {\n      keycode: 87\n    }\n  }\n}\n'
+          # the trip log (MITM on): the car at 40 m/s for 5 s = 200 m
+          for sec in 32 33 34 35 36 37; do
+              echo "1970-01-01, 00:00:$sec.000 ${E}[34m[INFO]${E}[0m message_id = 8003, Some(SENSOR_MESSAGE_BATCH), channel=0x01, service_kind=sensor_source"
+              echo "1970-01-01, 00:00:$sec.001 ${E}[34m[INFO]${E}[0m "; printf 'proto {\n  speed_data {\n    speed_e3: 40000\n  }\n}\n'
+          done
         } > /run/log/aa-proxy-rs.log ;;
     paused | unpaused)
         # MITM on with the four keys (stand-ins) and screen density 130, paused by mitm_check: for the installed
@@ -262,6 +267,10 @@ if [ "${XSCEN:-}" = capture ] || [ "${XSCEN:-}" = capturenoarea ]; then
     echo "--- capture show: sdr=$(grep -c '"headUnitName":"SYNC3"' /tmp/cap.txt) make=$(grep -c '^  make: "Ford"' /tmp/cap.txt) key=$(grep -c 'keycode: 87' /tmp/cap.txt)"
     echo "--- capture after: switch=$([ -e /run/persist/u2ac-capture ] && echo on || echo off) done=$(cut -d' ' -f1 /run/persist/u2ac-capture-done 2> /dev/null) marker=$([ -e /run/u2ac-capture-on ] && echo yes || echo no) saved=$(grep -c '^persist save' /run/stub.calls)"
     grep 'capture:' /run/log/u2ac-aa.log
+    # the trip (relay_tick) on the drive record and in the exporter
+    # (drive records live in the boot's first slot, the capture slot is a later one)
+    echo "--- trip D1: $(for q in $(u2ac-aa flightlog 2> /dev/null | sed -n 's/.* seq=\([0-9]*\) .*/\1/p'); do u2ac-aa flightlog "$q"; done 2> /dev/null | grep '^D1 ' | tail -n 1 | grep -o 'km=[^ ]* vmx=[^ ]*')"
+    echo "--- trip metrics: $(u2ac-metrics 2> /dev/null | grep -E '^u2ac_trip_(speed_max_kmh|car_sensor\{sensor="speed"\})' | tr '\n' ' ')"
 fi
 kill $ncl $ncc 2> /dev/null; pkill -x nc 2> /dev/null
 echo suspended > /sys/class/udc/ci_hdrc.0/state
