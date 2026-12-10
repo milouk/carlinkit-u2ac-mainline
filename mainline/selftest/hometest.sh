@@ -205,7 +205,7 @@ has "late bodies sent" 'sent 1 log(s) up to seq 6' /run/u2ac-home/result
 [ $dt -ge 100 ] && pass=$((pass + 1)) || { failn=$((failn + 1)); echo "FAIL late bodies: push did not wait ($dt cs)"; }
 
 # H. status line, and the log carries the outcomes
-chk "status" "$(u2ac-home status | cut -c1-48)" "home upload: on (to 127.0.0.1:19091 over Home Ne"
+chk "status" "$(u2ac-home status | head -n 1 | cut -c1-48)" "home upload: on (to 127.0.0.1:19091 over Home Ne"
 has "log" 'home upload: sent 2 log(s) up to seq 3' /run/log/u2ac-aa.log
 
 # I. the car-side certificate (MITM md_cert) in the same window. A stub u2ac-certfetch serves fake PEMs whose

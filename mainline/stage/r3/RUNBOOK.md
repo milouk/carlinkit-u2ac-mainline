@@ -51,6 +51,7 @@ Wi-Fi/Bluetooth names, paired phones and startup mode.
 - `u2ac-capture`: the next drive with MITM records what the car offers, then switches itself off (see "Capture" below).
 - `u2ac-bt-visible`: discoverable over Bluetooth always (default: only while no phone is paired, or in a pairing window).
 - `u2ac-trip-off`: no trip log (default on with MITM, see "Trip log" below).
+- `u2ac-phone-off`: no phone upload during drives (the WireGuard peer in u2ac-wg.conf stays), see "Phone upload".
 - `audio_max_unacked` (the "voice commands drop words" tweak) only acts with `mitm = true`. Our build runs aa-proxy-rs
   in passthrough (no head-unit certificates), so it is a no-op here and is not offered in the web UI.
   Confirm `iw reg get` shows GR. Never let aa-proxy-rs generate hostapd.conf (its template has TKIP = 54 Mbps cap).
@@ -307,6 +308,48 @@ dry run (car / computer / dev). Must end `selftest: 0 failure(s)`.
 - Tests: selftest/hometest.sh (queue, upload order, prune, marks, absent network, join timeout, server
   error, against an nc Pushgateway stand-in) and dry.sh SCEN=carhome (at boot: before the hotspot, mark in
   the next slot).
+
+## Phone upload (u2ac-home phone, web Settings "Upload through the phone", file /run/persist/u2ac-wg.conf)
+- Why: the car parks out of the home Wi-Fi's reach, so the home upload never ran from the car (every start
+  "not in range"). The phone is in the car on every drive.
+- How: the phone's Bluetooth tethering (its switch must be ON in the phone: Settings, Network and internet,
+  Hotspot and tethering, Bluetooth tethering) gives the dongle internet; the dongle's OWN WireGuard peer then
+  reaches the home server. Android sends tethered traffic around the phone's VPN, so the phone's WireGuard
+  cannot carry it. u2ac-pan (mainline/pan, 47 KB, no bluetoothd/D-Bus) opens L2CAP PSM 15 to the phone on
+  Bluetooth now (the drive's AA phone among known_devices, `btmgmt con`), does the BNEP setup PANU -> NAP and
+  hands the link to the kernel's bnep module as bnep0; udhcpc on bnep0 (home-dhcp.sh with U2AC_DHCP_DIR);
+  `ip link add wg0 type wireguard`, `wg setconf` (mainline/wg, wireguard-tools 1.0.20250521, 107 KB; resolves
+  the endpoint name with the phone's DNS), the tunnel address as /32, a route to URL's host only; POST each
+  slot; wg0 deleted, the PAN link ended (the phone's "tethering active" notification goes away).
+- When: the saver loop, 3 min into a live session, then every 10 min while it lasts, in the background (nice
+  10, box 60 s); after 3 failed runs in a boot it stops for that boot. By hand: `u2ac-aa phone-now` (web
+  "Send now"), works in maintenance mode too.
+- Peer: the wg-easy client file (wg-quick format). The web page splits it into fields (the action body takes
+  no line breaks) and the CGI writes /run/persist/u2ac-wg.conf (0600). u2ac-home ignores its AllowedIPs, DNS
+  and IPv6 address: AllowedIPs = URL's host /32, so the tunnel reaches the Pushgateway's host and nothing
+  else. Off: /run/persist/u2ac-phone-off (web checkbox); "Forget the peer" deletes the file.
+- Marks: this boot's own slots (from /run/u2ac-fl.first, written by fl_write) go again on every run, because
+  their drive records grow until the power goes; the mark moves only past older slots. A drive never writes
+  /run/persist, so dr_rec puts `hm=SEQ` on each drive record and prep reads the highest hm of the unsent
+  slots back. So each drive's slot goes up to ~6 times an hour while driving and once more, final, on the
+  next drive; older drives are not re-sent (their alerts do not fire again).
+- Kernel: CONFIG_BT_BNEP=m (module only) and CONFIG_WIREGUARD=m with CONFIG_NET_CORE=y (its menu); WireGuard's
+  bool select DST_CACHE is built in, so this needs the kernel flash (zImage +1.6 KB, 362,881 B headroom under
+  this unit's 0x304bf8). QEMU 2026-12-10: the new kernel reaches the recovery shell in 1.2 s; wireguard.ko and
+  its 6 dependencies load, two wg interfaces on 127.0.0.1 handshake and pass traffic.
+- Seen at the desk 2026-12-10 (old kernel, bnep.ko from RAM): u2ac-pan up to the Pixel 9 in 1.5 s; with the
+  tethering switch off Android accepts the BNEP setup and drops the link within ~1 s (no address). With it on:
+  DHCP from the phone (a 10.27.x.x/24, clear of the hotspot's 10.0.0.0/24), HTTPS to GitHub through it.
+- Flashed 2026-12-10 (kernel #10, kernel-part f4606e4b staged against backup/r3_20261210; rootfs 5e1c9dd8):
+  `u2ac-aa phone-now` at the desk sent 8 logs (seq 40-47) in 17.1 s: "Bluetooth 8.72 s" (that figure also holds
+  reading the 8 slots and the first module loads), address 0.78 s, WireGuard 0.91 s with the handshake, one
+  tunnel; afterwards no wg0, no bnep0, no PAN link, no resolv.conf, no key file in RAM.
+- Each run builds a NEW tunnel (a wg0 an interrupted run left goes first; a link left by one is ended first),
+  waits for its handshake before any upload (one ping starts it, `wg show wg0 latest-handshakes`, 8 s), builds
+  a second new tunnel once if none came, and deletes the tunnel after the upload. Children under busybox
+  `timeout` get the run lock closed (9>&-): timeout's watcher process outlives its command briefly.
+- Tests: selftest/phonetest.sh (peer file parsing, marks across runs and boots, hm= read back, phone away,
+  tethering off, WireGuard start failure, server error, switched off, one run at a time, metrics).
 
 ## Drive records, wall clock, reboot cause (u2ac-aa dr_rec, u2ac-home, u2ac-metrics)
 - Drive records: a slot's gzip stays in its first 64 KiB, and the second 64 KiB (erased with the slot) gets one

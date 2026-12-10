@@ -373,6 +373,11 @@ out=$(run_arm -v "$W:/o:ro" "$TAG" /bin/sh /o/hometest.sh 2>&1)
 r=$(echo "$out" | grep -o 'home: pass=[0-9]* fail=[0-9]*')
 case $r in *" fail=0") ok "home upload: $r" ;; *) bad "home upload: $out" ;; esac
 
+# 6b the phone upload (stubbed Bluetooth PAN / WireGuard / DHCP, the same Pushgateway stand-in)
+out=$(run_arm -v "$W:/o:ro" "$TAG" /bin/sh /o/phonetest.sh 2>&1)
+r=$(echo "$out" | grep -o 'phone: pass=[0-9]* fail=[0-9]*')
+case $r in *" fail=0") ok "phone upload: $r" ;; *) bad "phone upload: $out" ;; esac
+
 # 7 the car's verdict on our MITM car-side certificate (u2ac-aa mitm-check on crafted relay logs)
 out=$(run_arm -v "$W:/o:ro" "$TAG" /bin/sh /o/mitmtest.sh 2>&1)
 r=$(echo "$out" | grep -o 'mitm: pass=[0-9]* fail=[0-9]*')
