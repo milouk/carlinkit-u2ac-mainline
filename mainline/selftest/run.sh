@@ -269,8 +269,16 @@ for sc in car carncm computer dev; do
   if [ $carish = 1 ]; then
     echo "$out" | grep -q -- '--- drive records: [2-9][0-9]* last=\[D1 up=[0-9]* t=x ls=[0-9]* ses=[0-9]* err=[0-9]* ring=[0-9]* rst=[0-9]* rep=[0-9]* tmax=x bmin=300 sta=1 ' \
       && ok "drive records in the slot: $sc" || { bad "drive records: $sc"; echo "$out" | grep -- '--- drive'; }
+    echo "$out" | grep -q -- '--- drive records: [2-9][0-9]* last=\[D1 .* ph=bw[] ]' \
+      && ok "phone upload runs on the drive record: $sc" || { bad "phone runs (ph=) on the drive record: $sc"; echo "$out" | grep -- '--- drive'; }
   else
     echo "$out" | grep -q -- '--- drive records: 0 ' && ok "no drive records: $sc" || { bad "drive records in $sc"; echo "$out" | grep -- '--- drive'; }
+  fi
+  # the phone upload schedule in a live session (dry.sh, car only): 3 quick tries, then the 10 min pace
+  if [ $sc = car ]; then
+    echo "$out" | grep -q -- '--- phone schedule: runs=3 later=3 letters=[a-z]* pushed=0$' \
+      && ok "phone upload schedule: 3 tries in a live session, then the 10 min pace" \
+      || { bad "phone upload schedule"; echo "$out" | grep -A4 -- '--- phone schedule'; }
   fi
   # the relay starts early (before BT is up) only when the boot's probe saw a car
   if [ $sc = car ]; then

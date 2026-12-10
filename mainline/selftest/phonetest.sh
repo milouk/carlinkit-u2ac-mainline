@@ -11,6 +11,9 @@ mk() { rm -f "$1"; printf '#!/bin/sh\n%s\n' "$2" > "$1"; chmod +x "$1"; }
 mkdir -p /run/persist /run/log /run/aa-etc /fake/net/wlan0
 : > /run/log/u2ac-aa.log; : > /run/calls
 export U2AC_HOME_SYS=/fake/net U2AC_HOME_KEEP=30 U2AC_PAN=/fake/u2ac-pan U2AC_WG=/fake/wg U2AC_MODLOAD=true U2AC_WG_HS_TICKS=5
+# the test server's 127.0.0.1 counts as a home-network address: every run asks the health check first (the phone
+# on the home network = /run/pgw.lan, else the stand-in answers 404 there, as a mobile network would not answer)
+export U2AC_LAN_TEST='127.*'
 # fake rootfs MTD as in hometest.sh: squashfs header + erased flash, the flight-log area is the last 1 MiB
 export MTD_SYS=/fake/mtdsys MTD_DEV=/fake/mtddev
 mkdir -p $MTD_SYS/mtd3 $MTD_DEV; echo rootfs > $MTD_SYS/mtd3/name; echo 12976128 > $MTD_SYS/mtd3/size
@@ -61,10 +64,14 @@ printf 'aa:bb:cc:00:00:01\nc0:1c:6a:11:22:33\n' > /run/aa-etc/known_devices
 mk /fake/pgw.sh 'read -r m p v; n=0; cr=$(printf "\r")
 while read -r l; do l=${l%"$cr"}; [ -z "$l" ] && break; case $l in [Cc]ontent-[Ll]ength:*) n=${l#*: };; esac; done
 b=; [ "$n" -gt 0 ] && b=$(head -c "$n")
-p=${p#/pg}; echo "$m $p $n" >> /run/pgw.log
+p=${p#/pg}
+if [ "$p" = /-/healthy ]; then echo "$m $p" >> /run/pgw.hl
+  if [ -e /run/pgw.lan ]; then printf "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nOK\n"
+  else printf "HTTP/1.0 404 Not Found\r\nContent-Type: text/plain\r\n\r\nno\n"; fi; exit 0; fi
+echo "$m $p $n" >> /run/pgw.log
 if [ -e /run/pgw.fail ]; then printf "HTTP/1.0 500 Internal Server Error\r\nContent-Type: text/plain\r\n\r\nno\n"
 else printf "HTTP/1.0 200 OK\r\nDate: Sat, 28 Nov 2026 15:00:00 GMT\r\nContent-Type: text/plain\r\n\r\n"; fi'
-: > /run/pgw.log
+: > /run/pgw.log; : > /run/pgw.hl
 nc -lk -s 127.0.0.1 -p 19092 -e /fake/pgw.sh &
 sleep 1
 state() { cut -d' ' -f1 /run/u2ac-home/phone/result 2> /dev/null; }
@@ -125,10 +132,16 @@ has "Bluetooth down after" '^pan down C0:1C:6A:11:22:33' /run/calls
 chk "mark: older slots only" "$(cat /run/u2ac-home/sent)" 3
 chk "mark persist (RAM)" "$(cat /run/persist/u2ac-home.sent)" 3
 chk "nothing left in RAM" "$(ls /run/u2ac-home/phone/wg.conf /run/u2ac-home/phone/ip /run/resolv.conf 2> /dev/null | wc -l)" 0
-has "stats" '^link=[0-9]* address=[0-9]* wireguard=[0-9]* tunnels=1$' /run/u2ac-home/phone/stats
+has "stats" '^prep=[0-9]* link=[0-9]* address=[0-9]* wireguard=[0-9]* tunnels=1 via=wireguard$' /run/u2ac-home/phone/stats
+has "home network asked first" '^ip route add 127.0.0.1/32 via 192.168.44.1 dev bnep0$' /run/calls
+has "home network: health check" '^GET /-/healthy$' /run/pgw.hl
+has "home network: no answer, its route gone" '^ip route del 127.0.0.1/32 dev bnep0$' /run/calls
+chk "home network asked before any tunnel" "$(grep -n -e '^ip route add 127.0.0.1/32 via' -e '^ip link add wg0' /run/calls | head -n 1 | cut -d' ' -f2)" "route"
+has "result says WireGuard" 'through WireGuard (logs read ' /run/u2ac-home/phone/result
 ck=$(( $(cat /run/u2ac-clock) + $(cut -d. -f1 /proc/uptime) - 1795878000 ))
 [ $ck -ge -2 ] && [ $ck -le 30 ] && pass=$((pass + 1)) || { failn=$((failn + 1)); echo "FAIL clock offset off by $ck s"; }
-u2ac-home status > /tmp/st; has "status on" '^phone upload: on (Bluetooth tethering + WireGuard to 127.0.0.1:19092, during drives), this boot: sent 3 log' /tmp/st
+u2ac-home status > /tmp/st; has "status on" '^phone upload: on (Bluetooth tethering, then the home network or WireGuard to 127.0.0.1:19092, during drives), this boot: sent 3 log' /tmp/st
+has "status: the runs" ' (runs: xxp)$' /tmp/st
 grep -q 'phone upload: sent 3 log(s) up to seq 4' /run/log/u2ac-aa.log && pass=$((pass + 1)) || { failn=$((failn + 1)); echo "FAIL log line"; }
 echo "--- C: $(R)"
 
@@ -208,4 +221,35 @@ has "metric enabled" '^u2ac_phone_upload_enabled 1$' /tmp/m
 has "metric result" '^u2ac_phone_upload_result{result="pushed"} 1$' /tmp/m
 has "metric phases" '^u2ac_phone_upload_phase_seconds{phase="wireguard"} ' /tmp/m
 has "metric tunnels" '^u2ac_phone_upload_tunnels 1$' /tmp/m
+has "metric route" '^u2ac_phone_upload_route{route="wireguard"} 1$' /tmp/m
+has "metric prep phase" '^u2ac_phone_upload_phase_seconds{phase="prep"} ' /tmp/m
+sh /o/metricscheck.sh /tmp/m > /tmp/mc; has "metrics valid" '^--- metrics: [1-9][0-9]* samples, 0 bad, 0 dup, 0 outside' /tmp/mc
+
+# L. the phone on the home network (its Wi-Fi): straight to the server through the phone, no tunnel at all
+: > /run/pgw.lan; : > /run/calls; : > /run/pgw.log
+u2ac-home phone 20 > /dev/null; chk "home network rc" $? 0
+chk "home network state" "$(state)" pushed
+has "home network said" 'over the home network (logs read ' /run/u2ac-home/phone/result
+has "home network: route via the phone" '^ip route add 127.0.0.1/32 via 192.168.44.1 dev bnep0$' /run/calls
+hasnt "home network: no tunnel" '^ip link add wg0' /run/calls
+hasnt "home network: no wg" '^wg ' /run/calls
+chk "home network: this boot's slots sent" "$(grep -o 'log_seq/[0-9]*' /run/pgw.log | tr '\n' ' ')" "log_seq/5 log_seq/6 "
+has "home network: route gone after" '^ip route del 127.0.0.1/32 dev bnep0$' /run/calls
+has "home network: link down after" '^pan down C0:1C:6A:11:22:33' /run/calls
+has "home network stats" ' tunnels=0 via=home_wifi$' /run/u2ac-home/phone/stats
+chk "home network: no key left in RAM" "$(ls /run/u2ac-home/phone/wg.conf 2> /dev/null | wc -l)" 0
+u2ac-metrics > /tmp/m 2> /dev/null; has "metric route home" '^u2ac_phone_upload_route{route="home_wifi"} 1$' /tmp/m
+rm -f /run/pgw.lan
+
+# M. every run's letter, in order: A, B no setup (x), C D E pushed (p), F away (b), G tethering off (o), H no
+# WireGuard (g), H2 no handshake (w), I server (s), J off and busy (none), K pushed (p), L home network (l)
+chk "run letters" "$(cat /run/u2ac-home/phone/codes)" xxpppbogwspl
+# ... which dr_rec writes on the drive records (ph=) and the next upload sends as u2ac_drive_phone_runs
+echo 'D1 up=900 t=x ls=850 ses=1 err=0 ring=0 rst=0 rep=0 tmax=41 bmin=108 sta=1 dev=1 join=1 txf=0 rx=1 tx=1 mem=88000 cpu=10 hm=4 ph=pbbw km=6.0 vmx=60 mv=500 id=30 st=3 hb=0 ha=0 nt=0 sn=47' > /tmp/recs
+slot 7; u2ac-home prep
+has "drive body: pushed runs" '^u2ac_drive_phone_runs{result="pushed"} 1$' /run/u2ac-home/q/7.prom
+has "drive body: phone away runs" '^u2ac_drive_phone_runs{result="phone_away"} 2$' /run/u2ac-home/q/7.prom
+has "drive body: no handshake runs" '^u2ac_drive_phone_runs{result="no_handshake"} 1$' /run/u2ac-home/q/7.prom
+chk "drive body: one TYPE line" "$(grep -c '^# TYPE u2ac_drive_phone_runs gauge$' /run/u2ac-home/q/7.prom)" 1
+hasnt "drive body: none for a record without ph" 'u2ac_drive_phone_runs' /run/u2ac-home/q/5.prom
 echo "phone: pass=$pass fail=$failn"

@@ -169868,10 +169868,10 @@ index 0000000..8114b82
 \ No newline at end of file
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-aa b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-aa
 new file mode 100755
-index 0000000..c04ba70
+index 0000000..a359f46
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-aa
-@@ -0,0 +1,1455 @@
+@@ -0,0 +1,1468 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# u2ac-aa start|stop|status|persist|aa-now|watch|home-now [all]|phone-now|capture on|off|show|pair-window [S]|dev on|off|aa|flightlog [last|SEQ]  (Carlinkit U2AC, milouk 2026-11-26)
@@ -170920,7 +170920,7 @@ index 0000000..c04ba70
 +# written before the power cut is the drive's summary: length, Android Auto time and drops, calls, peak temperature,
 +# slowest Wi-Fi link to the phone (brcmfmac gives no per-station signal in AP mode), hotspot devices and
 +# reconnects, data, memory, CPU (u2ac-home sends it as u2ac_drive_*).
-+# Keys: up t ls(live s) ses err ring rst rep tmax bmin(Mbit/s) sta dev join txf rx tx mem(kB) cpu(%) [hm]; x = not known.
++# Keys: up t ls(live s) ses err ring rst rep tmax bmin(Mbit/s) sta dev join txf rx tx mem(kB) cpu(%) [hm] [ph]; x = not known.
 +# DR_OFF, DR_N, dr_lt (live ticks) and the running extremes dr_tmax/dr_bmin/dr_sta/dr_mem live in the saver loop.
 +dr_rec() {
 +    [ -n "${DR_OFF:-}" ] && [ "${DR_N:-0}" -lt 256 ] || return 0
@@ -170960,6 +170960,9 @@ index 0000000..c04ba70
 +    # hm=SEQ: the last slot this boot's uploads sent (u2ac-home): a phone upload's mark reaches flash here (a
 +    # drive never writes /run/persist), and the next boot's prep reads it back
 +    _hs=$(cat /run/u2ac-home/sent 2> /dev/null); case $_hs in '' | *[!0-9]*) ;; *) _l="$_l hm=$_hs" ;; esac
++    # ph=LETTERS: this boot's phone upload runs, one letter each, the last 12 (u2ac-home presult): the reason a
++    # drive's upload failed survives the power cut this way
++    _pc=$(tail -c 12 /run/u2ac-home/phone/codes 2> /dev/null); case $_pc in '' | *[!a-z]*) ;; *) _l="$_l ph=$_pc" ;; esac
 +    # the trip so far (relay_tick, trip log on): on the same line, or a T1 line of its own when both pass 255 bytes
 +    _tf=; [ -e /run/u2ac-trip-on ] && _tf=$(awk -F= '{ v[$1] = $2 } END {
 +        printf " km=%.1f vmx=%d mv=%d id=%d st=%d hb=%d ha=%d nt=%d sn=%d", v["km"], v["vmx"], v["mv"], v["id"], v["st"], v["hb"], v["ha"], v["nt"], v["sn"]
@@ -171117,7 +171120,7 @@ index 0000000..c04ba70
 +        # lit=none: the first tick sets the light. The led_state above may have run before aa-proxy-rs (it waits
 +        # for its unpacked binary) was up, so "idle1" here could be a colour that was never shown (white stayed)
 +        m=normal; k=0; lit=none; [ $fault = 1 ] && lit=fault; bk=$(bt_key); live=0; fl_at=18; fl_sz=; wf=0
-+        had=0; seen=0; sleep_ticks=$((SLEEP_S / 5)); dr_lt=0; ph_at=-1; ph_f=0
++        had=0; seen=0; sleep_ticks=$((SLEEP_S / 5)); dr_lt=0; ph_at=-1; ph_f=0; ph_ck=-1; ph_st=0
 +        while :; do
 +            sleep "${U2AC_TICK:-5}"; k=$((k + 1))   # U2AC_TICK: the selftest's fast clock
 +            # the radios' daemons (radio_watch): wf = something is down right now
@@ -171158,15 +171161,25 @@ index 0000000..c04ba70
 +                    [ $live = 0 ] && { live=1; fl_at=$((k + 12)); fl_why=session+60s; ph_at=$((k + 36))
 +                        [ -e /run/u2ac-capture-on ] && { fl_at=$((k + 24)); fl_why=capture; }; }
 +                    # the phone upload (u2ac-home phone, in the background): 3 min into a live session, then every
-+                    # 10 min while it lasts; done for the boot after 3 failed runs (tethering off, no server)
-+                    if [ "$ph_at" = "$k" ]; then
-+                        ph_at=$((k + 120))
-+                        case $(cut -d' ' -f1 /run/u2ac-home/phone/result 2> /dev/null) in
-+                            failed) ph_f=$((ph_f + 1)) ;; pushed | none) ph_f=0 ;; esac
-+                        if [ $ph_f -lt 3 ] && u2ac-home phoneon; then
++                    # 10 min while it lasts. A failed run goes again 1 min after it ended, twice in a row at most (a
++                    # short drive gets more than one try), then the 10 min pace until one works. ph_ck: the tick
++                    # to read the run's result (its file goes before each run; none after 2 min = nothing to read).
++                    # -ge, not =: a tick that was not live right then must not skip the run for the whole drive
++                    if [ "$ph_at" -ge 0 ] && [ "$k" -ge "$ph_at" ]; then
++                        ph_at=$((k + 120)); ph_ck=-1
++                        if u2ac-home phoneon; then
++                            rm -f /run/u2ac-home/phone/result
 +                            ( read -r me _ < /proc/self/stat; renice -n 10 -p "$me" > /dev/null 2>&1
 +                              exec u2ac-home phone 60 ) > /dev/null 2>&1 &
++                            ph_ck=$((k + 1)); ph_st=$k
 +                        fi
++                    fi
++                    if [ "$ph_ck" -ge 0 ] && [ "$k" -ge "$ph_ck" ]; then
++                        ph_ck=$((k + 1)); [ $((k - ph_st)) -gt 24 ] && ph_ck=-1
++                        case $(cut -d' ' -f1 /run/u2ac-home/phone/result 2> /dev/null) in
++                            failed) ph_ck=-1; ph_f=$((ph_f + 1)); [ $ph_f -lt 3 ] && ph_at=$((k + 12)) ;;
++                            pushed | none) ph_ck=-1; ph_f=0 ;;
++                        esac
 +                    fi
 +                elif [ $live = 1 ]; then live=0; fl_at=$((k + 1)); fl_why=session-end
 +                elif [ $((k % 24)) = 0 ]; then
@@ -173710,10 +173723,10 @@ HcmV?d00001
 
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-home b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-home
 new file mode 100755
-index 0000000..6464b2e
+index 0000000..d6ddfd3
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-home
-@@ -0,0 +1,644 @@
+@@ -0,0 +1,685 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# u2ac-home prep|push [SECONDS]|phone [SECONDS]|phoneon|cleanup|status   (Carlinkit U2AC, milouk 2026-11-28)
@@ -173759,17 +173772,22 @@ index 0000000..6464b2e
 +# The phone upload: the same groups, sent DURING a drive through the phone, for a car parked out of the home
 +# network's reach (u2ac-aa calls `phone` 3 min into a live session, then every 10 min while it lasts):
 +#   phone    [SECONDS] the Bluetooth tethering of the phone on Bluetooth now (u2ac-pan: BNEP, PANU -> NAP; its
-+#            switch must be on in the phone), DHCP from the phone, then the dongle's OWN WireGuard peer to the home
-+#            server (Android sends tethered traffic around the phone's VPN): a new tunnel every run, the upload only
-+#            after its handshake (none in 8 s: one more new tunnel), POST the bodies to URL through it, then the
-+#            tunnel deleted and the Bluetooth link ended. Box 60 s (the drive goes on regardless; nothing waits for it).
++#            switch must be on in the phone), DHCP from the phone. When the phone is on the home network (its
++#            Wi-Fi at home or in the garage) the server's own address answers straight through it: POST there, no
++#            tunnel (the home router does not loop its public address back in, so WireGuard cannot work from
++#            inside). Else the dongle's OWN WireGuard peer to the home server (Android sends tethered traffic
++#            around the phone's VPN): a new tunnel every run, the upload only after its handshake (none in 8 s:
++#            one more new tunnel), POST the bodies to URL through it, then the tunnel deleted. The Bluetooth link
++#            ended either way. Box 60 s (the drive goes on regardless; nothing waits for it). Each run's outcome
++#            is one letter in /run/u2ac-home/phone/codes (presult), which reaches flash on the drive records.
 +#   Peer: $P/u2ac-wg.conf, the client file wg-easy gives (wg-quick format: PrivateKey, Address, PublicKey,
 +#   PresharedKey, Endpoint); its AllowedIPs is replaced by URL's host alone (the tunnel reaches nothing else).
 +#   Off: $P/u2ac-phone-off. This boot's own slots go again on every phone upload (their drive records grow
 +#   until the power goes) and the mark moves only past the older ones; a drive cannot reach /run/persist, so
 +#   u2ac-aa dr_rec carries the mark on each drive record (hm=SEQ), which prep reads back.
 +# Test hooks (emulated selftest only): U2AC_HOME_SYS (a fake /sys/class/net), U2AC_HOME_KEEP, U2AC_CERTFETCH,
-+# U2AC_PAN, U2AC_WG, U2AC_MODLOAD (a command that loads a module), U2AC_PHONE_ADDR, U2AC_WG_HS_TICKS.
++# U2AC_PAN, U2AC_WG, U2AC_MODLOAD (a command that loads a module), U2AC_PHONE_ADDR, U2AC_WG_HS_TICKS,
++# U2AC_LAN_TEST (one more host pattern counted as the home network's, for the test server on 127.0.0.1).
 +export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 +P=/run/persist
 +H=/run/u2ac-home
@@ -173879,6 +173897,12 @@ index 0000000..6464b2e
 +        if (v["mem"] != "x" && v["mem"] != "") g("u2ac_drive_memory_available_min_bytes", v["mem"] * 1024)
 +        if (v["cpu"] != "") g("u2ac_drive_cpu_busy_ratio", v["cpu"] / 100)
 +        g("u2ac_drive_end_timestamp_seconds", v["t"])
++        if (v["ph"] ~ /^[a-z]+$/) {   # the phone upload runs of that boot (dr_rec ph=, the letters of u2ac-home presult)
++            split("p:pushed l:pushed_home_wifi n:nothing_new b:phone_away t:link_refused o:tethering_off d:no_address g:wireguard_start w:no_handshake s:server m:modules x:setup", PHL, " ")
++            for (phi in PHL) { split(PHL[phi], phq, ":"); phname[phq[1]] = phq[2] }
++            phm = length(v["ph"]); for (phi = 1; phi <= phm; phi++) { phl = substr(v["ph"], phi, 1); phc[(phl in phname) ? phname[phl] : "other"]++ }
++            printf "# TYPE u2ac_drive_phone_runs gauge\n"; for (phl in phc) printf "u2ac_drive_phone_runs{result=\"%s\"} %d\n", phl, phc[phl]
++        }
 +        if ("sn" in v) {   # the trip, from the car sensor messages (never a position)
 +            g("u2ac_drive_distance_km", v["km"]); g("u2ac_drive_speed_max_kmh", v["vmx"]); g("u2ac_drive_moving_seconds", v["mv"])
 +            if (v["mv"] + 0 > 0) g("u2ac_drive_speed_avg_kmh", sprintf("%.1f", v["km"] * 3600 / v["mv"]))
@@ -174173,11 +174197,16 @@ index 0000000..6464b2e
 +
 +# ---- the phone upload (see the header) ----
 +psay() { _t=$(cut -d' ' -f1 /proc/uptime); echo "u2ac-home: $*"; echo "u2ac-aa: [$_t] phone upload: $*" >> "$LOG"; }
-+# presult STATE TEXT: this run's outcome (status, u2ac-metrics). STATE: pushed failed none
++# presult STATE LETTER TEXT: this run's outcome (status, u2ac-metrics). STATE: pushed failed none. LETTER goes on
++# $PH/codes, which u2ac-aa dr_rec writes on each drive record (ph=, flash: a failed drive says why afterwards):
++# p pushed through WireGuard, l pushed over the home network, n nothing new, b phone away or its tethering service
++# absent, t the link refused, o the phone ended the link (tethering off), d no address, g WireGuard did not start,
++# w no handshake, s the server did not take it all, m modules, x the setup (server, peer file, paired phone)
 +presult() {
 +    _d=$(( $(cs) - ${T0:-$(cs)} ))
-+    printf '%s %s %s %s\n' "$1" "$_d" "${NPUSH:-0}" "$2" > "$PH/result"
-+    psay "$2 ($(sec $_d))"
++    printf '%s %s %s %s\n' "$1" "$_d" "${NPUSH:-0}" "$3" > "$PH/result"
++    [ -n "$2" ] && printf '%s' "$2" >> "$PH/codes"
++    psay "$3 ($(sec $_d))"
 +}
 +phone_on() { [ ! -e "$P/u2ac-phone-off" ] && [ -s "$WGCONF" ] && confurl; }
 +
@@ -174242,8 +174271,23 @@ index 0000000..6464b2e
 +    return 1
 +}
 +
++# lanhost: URL's host is a private address (the home network's own): the only kind tried straight through the phone
++lanhost() {
++    case $HOST in 10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].* | ${U2AC_LAN_TEST:-none}) return 0 ;; esac
++    return 1
++}
++# lan: is the phone on the home network? A route to the server via the phone, then the Pushgateway's health check
++# (2 s). On mobile data the private address goes nowhere and the check times out; the route goes again
++lan() {
++    lanhost && [ -s "$PH/router" ] || return 1
++    ip route add "$HOST/32" via "$(cat "$PH/router")" dev bnep0 2> /dev/null || return 1
++    timeout 3 wget -q -T 2 -O /dev/null "$BASE/-/healthy" > /dev/null 2>&1 9>&- && return 0
++    ip route del "$HOST/32" dev bnep0 2> /dev/null; return 1
++}
++
 +pclean() {
 +    ip link del wg0 2> /dev/null
++    [ -n "${HOST:-}" ] && ip route del "$HOST/32" dev bnep0 2> /dev/null
 +    [ -n "${A:-}" ] && $PAN down "$A" > /dev/null 2>&1   # the phone's "tethering active" goes away with it
 +    rm -f "$PH/wg.conf" "$PH/wgaddr" "$PH/ip" "$PH/router" "$PH/dns" /run/resolv.conf
 +    return 0
@@ -174255,26 +174299,27 @@ index 0000000..6464b2e
 +    mkdir -p "$PH"
 +    exec 9> "$PH/lock"
 +    flock -n 9 || { echo "u2ac-home: a phone upload is running already" >&2; return 1; }
-+    [ -e "$P/u2ac-phone-off" ] && { presult none "switched off"; return 0; }
-+    confurl || { presult failed "no server set up (web Settings, Home upload)"; return 1; }
-+    [ -s "$WGCONF" ] || { presult failed "no WireGuard peer set up"; return 1; }
++    [ -e "$P/u2ac-phone-off" ] && { presult none "" "switched off"; return 0; }
++    confurl || { presult failed x "no server set up (web Settings, Home upload)"; return 1; }
++    [ -s "$WGCONF" ] || { presult failed x "no WireGuard peer set up"; return 1; }
 +    rm -f "$PH/wg.conf"
-+    (umask 077; wgconf > "$PH/wg.conf") || { pclean; presult failed "the WireGuard peer file is not usable"; return 1; }
++    (umask 077; wgconf > "$PH/wg.conf") || { pclean; presult failed x "the WireGuard peer file is not usable"; return 1; }
 +    WGADDR=$(cat "$PH/wgaddr")
 +    A=${U2AC_PHONE_ADDR:-$(phone_addr)}
-+    [ -n "$A" ] || { pclean; A=; presult failed "no paired phone"; return 1; }
++    [ -n "$A" ] || { pclean; A=; presult failed x "no paired phone"; return 1; }
 +    prep
 +    set -- $(ls "$H/q" 2> /dev/null | sed -n 's/^\([0-9][0-9]*\)\.prom$/\1/p' | sort -n)
-+    [ $# -gt 0 ] || { A=; pclean; presult none "nothing new to send"; return 0; }
++    [ $# -gt 0 ] || { A=; pclean; presult none n "nothing new to send"; return 0; }
 +    trap 'pclean; exit 1' TERM INT
 +    # 1. the phone's Bluetooth tethering, an address from the phone (its DHCP: address, router, DNS)
-+    modl bnep && modl wireguard || { pclean; presult failed "the bnep/wireguard modules did not load"; return 1; }
++    modl bnep && modl wireguard || { pclean; presult failed m "the bnep/wireguard modules did not load"; return 1; }
++    TP=$(cs)   # the slots read and the modules in: the Bluetooth link from here
 +    "$PAN" down "$A" > /dev/null 2>&1   # a link an interrupted run left behind (none: nothing to do)
 +    "$PAN" up "$A" bnep0 "$(left)" > "$PH/pan.out" 2>&1; _rc=$?
 +    if [ $_rc != 0 ]; then
-+        _w=$(tail -n 1 "$PH/pan.out" | sed 's/^u2ac-pan: //')
-+        [ $_rc = 3 ] && _w="phone away or Bluetooth tethering off ($_w)"
-+        A=; pclean; presult failed "no Bluetooth link to the phone: $_w"; return 1
++        _w=$(tail -n 1 "$PH/pan.out" | sed 's/^u2ac-pan: //'); _c=t
++        [ $_rc = 3 ] && { _w="phone away or Bluetooth tethering off ($_w)"; _c=b; }
++        A=; pclean; presult failed $_c "no Bluetooth link to the phone: $_w"; return 1
 +    fi
 +    TL=$(cs)
 +    ip link set bnep0 up 2> /dev/null
@@ -174282,21 +174327,27 @@ index 0000000..6464b2e
 +    U2AC_DHCP_DIR=$PH timeout "$(left)" udhcpc -i bnep0 -f -q -n -t 5 -T 1 -A 1 -s /usr/share/u2ac/home-dhcp.sh > /dev/null 2>&1 9>&-
 +    if [ ! -s "$PH/ip" ]; then
 +        # Android takes the link, then drops it at once when its Bluetooth tethering switch is off
-+        _g=; [ -e "$NET/bnep0" ] || _g=" (the phone ended the link: is Bluetooth tethering on?)"
-+        pclean; presult failed "no address from the phone$_g"; return 1
++        _g=; _c=d; [ -e "$NET/bnep0" ] || { _g=" (the phone ended the link: is Bluetooth tethering on?)"; _c=o; }
++        pclean; presult failed $_c "no address from the phone$_g"; return 1
 +    fi
 +    [ -s "$PH/dns" ] && echo "nameserver $(cat "$PH/dns")" > /run/resolv.conf   # the endpoint's name
 +    TA=$(cs)
-+    # 2. the dongle's WireGuard peer, new for this run (setconf resolves the endpoint's name), a route to the server
-+    # through it, and a handshake before any upload. No handshake in 8 s: the tunnel built again from scratch once
-+    EP=$(sed -n 's/^Endpoint = //p' "$PH/wg.conf")
-+    wgup || { _w=$(tail -n 1 "$PH/wg.err"); pclean; presult failed "WireGuard did not start: $_w"; return 1; }
-+    WGN=1
-+    if ! wghs; then
-+        WGN=2
-+        wgup && wghs || { pclean; presult failed "no WireGuard handshake with $EP (2 new tunnels, 8 s each)"; return 1; }
++    # 2. the phone on the home network: the server straight through it, no tunnel. Else the dongle's WireGuard
++    # peer, new for this run (setconf resolves the endpoint's name), a route to the server through it, and a
++    # handshake before any upload. No handshake in 8 s: the tunnel built again from scratch once
++    WGN=0; VIA=wireguard
++    if lan; then
++        VIA=home_wifi
++    else
++        EP=$(sed -n 's/^Endpoint = //p' "$PH/wg.conf")
++        wgup || { _w=$(tail -n 1 "$PH/wg.err"); pclean; presult failed g "WireGuard did not start: $_w"; return 1; }
++        WGN=1
++        if ! wghs; then
++            WGN=2
++            wgup && wghs || { pclean; presult failed w "no WireGuard handshake with $EP (2 new tunnels, 8 s each)"; return 1; }
++        fi
 +    fi
-+    rm -f "$PH/wg.conf"   # the key is in the kernel now
++    rm -f "$PH/wg.conf"   # the key is in the kernel now (or not needed: the home network)
 +    TW=$(cs)
 +    # 3. the bodies, oldest first. This boot's own slots go again next time (their drive records grow): the mark
 +    # moves only past the slots of earlier boots
@@ -174316,11 +174367,13 @@ index 0000000..6464b2e
 +        [ "$(cat "$P/u2ac-home.sent" 2> /dev/null)" = "$_mk" ] || echo "$_mk" > "$P/u2ac-home.sent"
 +    fi
 +    pclean
-+    printf 'link=%s address=%s wireguard=%s tunnels=%s\n' $((TL - T0)) $((TA - TL)) $((TW - TA)) "$WGN" > "$PH/stats"
++    printf 'prep=%s link=%s address=%s wireguard=%s tunnels=%s via=%s\n' $((TP - T0)) $((TL - TP)) $((TA - TL)) $((TW - TA)) "$WGN" "$VIA" > "$PH/stats"
++    _how="WireGuard $(sec $((TW - TA)))$([ "$WGN" = 2 ] && echo ", second tunnel")"; _by="through WireGuard"; _c=p
++    [ $VIA = home_wifi ] && { _how="home network $(sec $((TW - TA)))"; _by="over the home network"; _c=l; }
 +    if [ "$NPUSH" = $# ]; then
-+        presult pushed "sent $NPUSH log(s) up to seq $_s to $HP (Bluetooth $(sec $((TL - T0))), address $(sec $((TA - TL))), WireGuard $(sec $((TW - TA)))$([ "$WGN" = 2 ] && echo ", second tunnel"))"
-+    elif [ "$NPUSH" -gt 0 ]; then presult failed "sent $NPUSH of $# log(s), the server stopped answering"
-+    else presult failed "the server at $HP did not answer through WireGuard ($(head -c 80 "$H/wget.err" 2> /dev/null | tr '\n' ' '))"; fi
++        presult pushed $_c "sent $NPUSH log(s) up to seq $_s to $HP $_by (logs read $(sec $((TP - T0))), Bluetooth $(sec $((TL - TP))), address $(sec $((TA - TL))), $_how)"
++    elif [ "$NPUSH" -gt 0 ]; then presult failed s "sent $NPUSH of $# log(s), the server stopped answering"
++    else presult failed s "the server at $HP did not answer $_by ($(head -c 80 "$H/wget.err" 2> /dev/null | tr '\n' ' '))"; fi
 +    [ "$NPUSH" = $# ]
 +}
 +
@@ -174335,7 +174388,8 @@ index 0000000..6464b2e
 +    elif [ ! -s "$WGCONF" ]; then echo "phone upload: off (no WireGuard peer set up)"
 +    elif confurl; then
 +        _r=; [ -s "$PH/result" ] && read -r _st _d _n _r < "$PH/result"
-+        echo "phone upload: on (Bluetooth tethering + WireGuard to $HP, during drives)${_r:+, this boot: $_r}"
++        _k=$(cat "$PH/codes" 2> /dev/null)   # every run this boot, one letter each (presult)
++        echo "phone upload: on (Bluetooth tethering, then the home network or WireGuard to $HP, during drives)${_r:+, this boot: $_r}${_k:+ (runs: $_k)}"
 +    else echo "phone upload: off (no server set up)"; fi
 +    if [ -x "$CF" ] && [ -s "$AE/md_cert.pem" ]; then
 +        set -- $(certinfo "$AE/md_cert.pem")
@@ -174360,10 +174414,10 @@ index 0000000..6464b2e
 +esac
 diff --git a/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-metrics b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-metrics
 new file mode 100755
-index 0000000..13f3beb
+index 0000000..1b24d9b
 --- /dev/null
 +++ b/baseline/arm-imx6ul-u2ac/rootfs/usr/sbin/u2ac-metrics
-@@ -0,0 +1,286 @@
+@@ -0,0 +1,288 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +# u2ac-metrics: the dongle's health as Prometheus text (exposition format 0.0.4), for GET /cgi-bin/metrics
@@ -174614,7 +174668,8 @@ index 0000000..13f3beb
 +        one("u2ac_home_upload_signal_dbm", "gauge", "home network signal at this boot upload", hs["signal"])
 +        one("u2ac_home_upload_lease_reused", "gauge", "1 when DHCP did not answer in time and the last lease was used", hs["lease"])
 +    }
-+    # the last phone upload of this boot (u2ac-home phone: STATE CENTISECONDS LOGS TEXT; stats link= address= wireguard=)
++    # the last phone upload of this boot (u2ac-home phone: STATE CENTISECONDS LOGS TEXT; stats prep= link= address=
++    # wireguard= tunnels= via=)
 +    one("u2ac_phone_upload_enabled", "gauge", "phone upload set up (WireGuard peer, not switched off)", phoneon)
 +    if (split(phoneres, PR, " ") >= 3) {
 +        one("u2ac_phone_upload_seconds", "gauge", "how long the last phone upload took", PR[2] / 100)
@@ -174625,8 +174680,9 @@ index 0000000..13f3beb
 +    if (phonest != "") {
 +        n = split(phonest, PS, " "); for (i = 1; i <= n; i++) { j = index(PS[i], "="); ps[substr(PS[i], 1, j - 1)] = substr(PS[i], j + 1) }
 +        fam("u2ac_phone_upload_phase_seconds", "gauge", "last phone upload, time per step")
-+        n = split("link address wireguard", PP0, " "); for (i = 1; i <= n; i++) if (ps[PP0[i]] != "") out("u2ac_phone_upload_phase_seconds", "phase=\"" PP0[i] "\"", ps[PP0[i]] / 100)
-+        one("u2ac_phone_upload_tunnels", "gauge", "WireGuard tunnels the last phone upload built (2 = no handshake on the first)", ps["tunnels"])
++        n = split("prep link address wireguard", PP0, " "); for (i = 1; i <= n; i++) if (ps[PP0[i]] != "") out("u2ac_phone_upload_phase_seconds", "phase=\"" PP0[i] "\"", ps[PP0[i]] / 100)
++        one("u2ac_phone_upload_tunnels", "gauge", "WireGuard tunnels the last phone upload built (2 = no handshake on the first, 0 = the home network)", ps["tunnels"])
++        if (ps["via"] != "") { fam("u2ac_phone_upload_route", "gauge", "the last phone upload way to the server: home_wifi (the phone on the home network) or wireguard"); out("u2ac_phone_upload_route", "route=\"" lab(ps["via"]) "\"", 1) }
 +    }
 +    # how the previous run ended (WDOG1 reset source at boot): power = a normal power-on
 +    if (reset != "") { fam("u2ac_last_reset", "gauge", "what started this boot: power (power-on), software (reboot or kernel panic), watchdog (userspace hung)"); out("u2ac_last_reset", "cause=\"" lab(reset) "\"", 1) }

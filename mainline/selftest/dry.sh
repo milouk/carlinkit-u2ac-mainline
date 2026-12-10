@@ -164,6 +164,8 @@ u2ac-aa persist > /dev/null 2>&1
     || echo "--- pre-restore save keeps pairings: NO"
 T0=$(cut -d. -f1 /proc/uptime)
 timeout 60 u2ac-aa start; echo "start rc=$?"
+# two phone upload runs this boot (u2ac-home presult letters): the drive records carry them (ph=)
+mkdir -p /run/u2ac-home/phone; printf 'bw' > /run/u2ac-home/phone/codes
 sleep 1
 echo "--- u2ac-aa.log"; cat /run/log/u2ac-aa.log
 echo "--- stub calls"; cat /run/stub.calls
@@ -258,6 +260,19 @@ bt0=$(grep -c '^btmgmt -i hci0 power off' /run/stub.calls)
 # live = the light goes green (car_live); max 30 s
 L=/sys/class/leds/rgb:status; n=0; until [ "$(cat $L/color 2> /dev/null)" = 003b00 ] || [ $n -ge 60 ]; do sleep 0.5; n=$((n + 1)); done
 echo "--- sleep live light: $(cat $L/color 2> /dev/null)"
+if [ "$SCEN" = car ] && [ -z "${XSCEN:-}" ]; then
+    # the phone upload schedule (saver loop): a peer set up, no phone link possible here (no bnep, no radio):
+    # the first run 36 ticks into the live session, a failed one again 12 ticks after, twice, then the 10 min
+    # pace (120 ticks): exactly 3 runs, none more for a while
+    printf 'URL=http://127.0.0.1:19093\n' > /run/persist/u2ac-home.conf
+    printf '[Interface]\nPrivateKey = aGVsbG8gdGhpcyBpcyBhIHRlc3Qga2V5IG5vdCByZWFsIQ=\nAddress = 10.8.0.7/24\n[Peer]\nPublicKey = aGVsbG8gdGhpcyBpcyBhIHRlc3Qga2V5IG5vdCByZWFsIQ=\nEndpoint = vpn.example.org:51820\n' > /run/persist/u2ac-wg.conf
+    : > /run/u2ac-home/phone/codes
+    n=0; until [ "$(wc -c < /run/u2ac-home/phone/codes)" -ge 3 ] || [ $n -ge 240 ]; do sleep 0.5; n=$((n + 1)); done
+    r3=$(cat /run/u2ac-home/phone/codes); sleep 6; r4=$(cat /run/u2ac-home/phone/codes)
+    echo "--- phone schedule: runs=${#r3} later=${#r4} letters=$r4 pushed=$(echo "$r4" | tr -cd 'pl' | wc -c)"
+    grep 'phone upload:' /run/log/u2ac-aa.log | head -4
+    rm -f /run/persist/u2ac-home.conf /run/persist/u2ac-wg.conf
+fi
 if [ "${XSCEN:-}" = capture ] || [ "${XSCEN:-}" = capturenoarea ]; then
     # the capture slot 120 s (24 ticks) into the live session, then the switch off and the slot recorded
     n=0; until grep -qE 'capture: (saved|nothing saved)' /run/log/u2ac-aa.log || [ $n -ge 40 ]; do sleep 0.5; n=$((n + 1)); done

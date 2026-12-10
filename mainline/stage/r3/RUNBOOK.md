@@ -321,9 +321,23 @@ dry run (car / computer / dev). Must end `selftest: 0 failure(s)`.
   `ip link add wg0 type wireguard`, `wg setconf` (mainline/wg, wireguard-tools 1.0.20250521, 107 KB, which
   resolves the endpoint name with the phone's DNS), the tunnel address as /32 and a route to URL's host only.
   Then a POST per slot, wg0 deleted and the PAN link ended (the phone's "tethering active" notification goes).
+- The phone on the home network (its Wi-Fi at home or in the garage): the home router does not loop its own
+  public address back in, so WireGuard to the public endpoint cannot work from inside. Before any tunnel, each
+  run adds a route to URL's host via the phone and asks the Pushgateway's `/-/healthy` (2 s). An answer means
+  the phone is home: the POSTs go straight there, no tunnel. On mobile data the private address goes nowhere,
+  the check times out and the run goes on with WireGuard. Only a private URL host (10/8, 172.16/12,
+  192.168/16) is tried this way.
 - When: the saver loop, 3 min into a live session, then every 10 min while it lasts, in the background (nice
-  10, box 60 s). After 3 failed runs in a boot it stops for that boot. By hand: `u2ac-aa phone-now` (web
-  "Send now"), works in maintenance mode too.
+  10, box 60 s). A failed run goes again 1 min after it ended, at most twice in a row, so a short drive gets
+  three tries. Then the 10 min pace again until a run works. The saver reads each run's result (the file goes
+  before the run) and takes `k >= ph_at`, so a tick that was not live right then does not skip the run for
+  the whole drive. By hand: `u2ac-aa phone-now` (web "Send now"), works in maintenance mode too.
+- Outcome letters: each run appends one letter to /run/u2ac-home/phone/codes and dr_rec writes the last 12 on
+  every drive record (`ph=`), so the reason survives the power cut. The next upload sends them as
+  `u2ac_drive_phone_runs{result}`, and `u2ac-aa status` shows them as "(runs: ...)". p pushed through WireGuard,
+  l pushed over the home network, n nothing new, b phone away or its tethering service absent, t link refused,
+  o the phone ended the link (tethering off), d no address, g WireGuard did not start, w no handshake, s the
+  server did not take it all, m modules, x the setup (server, peer file, paired phone).
 - Peer: the wg-easy client file (wg-quick format). The web page splits it into fields (the action body takes
   no line breaks) and the CGI writes /run/persist/u2ac-wg.conf (0600). u2ac-home ignores its AllowedIPs, DNS
   and IPv6 address: AllowedIPs = URL's host /32, so the tunnel reaches the Pushgateway's host and nothing
@@ -345,11 +359,19 @@ dry run (car / computer / dev). Must end `selftest: 0 failure(s)`.
   tethering switch off, Android accepts the BNEP setup and drops the link within ~1 s (no address). With it on:
   DHCP from the phone (a 10.27.x.x/24, clear of the hotspot's 10.0.0.0/24), HTTPS to GitHub through it.
 - Flashed 2026-12-10 (kernel #10, kernel-part f4606e4b staged against backup/r3_20261210, rootfs 5e1c9dd8):
-  `u2ac-aa phone-now` at the desk sent 8 logs (seq 40-47) in 17.1 s: "Bluetooth 8.72 s" (that figure also holds
-  reading the 8 slots and the first module loads), address 0.78 s, WireGuard 0.91 s with the handshake, one
+  `u2ac-aa phone-now` at the desk sent 8 logs (seq 40-47) in 17.1 s: "Bluetooth 8.72 s" (that figure also held
+  reading the 8 slots and the first module loads, reported apart as "logs read" since), address 0.78 s, WireGuard 0.91 s with the handshake, one
   tunnel. Afterwards no wg0, no bnep0, no PAN link, no resolv.conf and no key file in RAM.
+- First drives 2026-12-10 evening: the first (18 min) uploaded through the phone twice by itself, 3 and 13 min
+  in. The next two (5 and 8.5 min, the trip back with a stop) had one try each and neither reached the server,
+  with no trace left: the reason was only in the RAM log. Hence the outcome letters and the quicker retry. At
+  the desk the same night, with the phone on the home Wi-Fi: the link, the address and internet through the
+  phone worked, the 4 handshake initiations to the public endpoint never arrived (the server's receive counter
+  did not move), and the server's home address answered straight through the phone. Hence the home network way.
 - Tests: selftest/phonetest.sh (peer file parsing, marks across runs and boots, hm= read back, phone away,
-  tethering off, WireGuard start failure, no handshake, server error, switched off, one run at a time, metrics).
+  tethering off, WireGuard start failure, no handshake, server error, switched off, one run at a time, metrics,
+  the home network way, every outcome letter, ph= on a drive record sent as u2ac_drive_phone_runs). The dry
+  run checks ph= on the drive records in the car modes.
 
 ## Drive records, wall clock, reboot cause (u2ac-aa dr_rec, u2ac-home, u2ac-metrics)
 - Drive records: a slot's gzip stays in its first 64 KiB, and the second 64 KiB (erased with the slot) gets one
